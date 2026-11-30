@@ -3,7 +3,7 @@
 Settlement takes the closing line of club 1X2 and Over/Under 2.5 picks from
 football-data for free. Picks on other lines (Over 3.5, Under 1.5) and every
 national-team pick would never get a CLV. So ``agent closing`` runs every
-hour through the match day; for each such pick (sent or sandbox) kicking off
+hour through the match day (cron-job.org starts it); for each such pick (sent or sandbox) kicking off
 within ``window``, and only when the month's spare credits allow, it fetches that
 one event's market (1 credit, 2 if the line needs ``alternate_totals``),
 de-vigs Pinnacle, or the soft-book consensus when Pinnacle doesn't quote the
@@ -32,7 +32,8 @@ from src.data.ingest_odds_api import Event, OddsApiClient, QuotaExhausted, event
 from src.engine.devig import devig
 from src.engine.value import H2H_OUTCOMES, TOTALS_OUTCOMES, fair_from_books
 
-DEFAULT_WINDOW = timedelta(minutes=100)
+# Run hourly by an external scheduler, so each pick is captured 10-70 minutes before kick-off.
+DEFAULT_WINDOW = timedelta(minutes=70)
 
 
 @dataclass

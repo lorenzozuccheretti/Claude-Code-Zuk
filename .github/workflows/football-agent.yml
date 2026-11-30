@@ -16,9 +16,10 @@ on:
     - cron: "41 7 * * *"   # 09:41 Rome in summer (08:41 in winter)
     - cron: "23 9 * * *"   # backup
     - cron: "7 11 * * *"   # backup
-    # Hourly through the match day: snapshot the closing line of picks about to
-    # kick off (CLV). Costs 1 credit per pick, nothing when no pick is due.
-    - cron: "50 10-20 * * *"
+    # The hourly closing-line snapshot (mode "closing") is started by an
+    # external scheduler (cron-job.org) through workflow_dispatch: GitHub ran
+    # only 4-5 of its 11 hourly slots a day, hours late, so most kick-offs
+    # were missed.
   workflow_dispatch:
     inputs:
       mode:
@@ -63,7 +64,6 @@ jobs:
       - name: Run agent
         run: |
           case "${{ github.event_name }}:${{ inputs.mode }}:${{ github.event.schedule }}" in
-            "schedule::50 10-20 * * *") python main.py agent closing ;;
             workflow_dispatch:dry-run:*) python main.py agent run --dry-run ;;
             workflow_dispatch:report:*)  python main.py agent report --send ;;
             workflow_dispatch:closing:*) python main.py agent closing ;;
@@ -79,7 +79,7 @@ jobs:
           # Real-money capital in euro: stakes are shown in € and, from the start
           # date on, follow the bankroll as picks settle.
           BANKROLL: "1000"
-          BANKROLL_START: "2026-12-01"
+          BANKROLL_START: "2027-01-01"
 
       - name: Save database
         if: always()

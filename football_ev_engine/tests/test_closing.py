@@ -69,7 +69,8 @@ def test_closing_fair_falls_back_to_consensus_or_none():
 
 def test_due_window_covers_sent_and_sandbox_picks_once(con):
     pick(con, "soon", T0 + timedelta(minutes=50), status="sending")
-    pick(con, "paper", T0 + timedelta(minutes=90), status="sandbox")
+    pick(con, "paper", T0 + timedelta(minutes=65), status="sandbox")
+    pick(con, "too-early", T0 + timedelta(minutes=80), status="sending")
     pick(con, "later", T0 + timedelta(hours=5), status="sending")
     pick(con, "started", T0 - timedelta(minutes=5), status="sending")
     assert set(due_picks(con, T0)["fixture_key"]) == {"soon", "paper"}
