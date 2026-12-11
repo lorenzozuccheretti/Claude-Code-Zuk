@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS analyses (
   executive_summary TEXT NOT NULL,
   action_item TEXT NOT NULL,
   products TEXT,                        -- JSON array
+  needs_verification INTEGER NOT NULL DEFAULT 0,  -- built from the headline only
   model TEXT NOT NULL,
   prompt_version TEXT NOT NULL,
   analyzed_at TEXT NOT NULL

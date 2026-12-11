@@ -6,7 +6,10 @@ import argparse
 import logging
 import sys
 
+from sf_radar.analysis.analyzer import Analyzer, AnalyzeReport
+from sf_radar.analysis.llm import client_from_env
 from sf_radar.config import Settings, load_registry
+from sf_radar.filtering.prefilter import Prefilter
 from sf_radar.http import HttpClient
 from sf_radar.logging_setup import setup_logging
 from sf_radar.pipeline import ingest
@@ -33,6 +36,59 @@ def _cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
         f"failed sources {sum(not r.ok for r in report.results)}"
     )
     return 0 if report.status != "failed" else 1
+
+
+def _analyze(repo: Repository, settings: Settings, run_id: int | None) -> AnalyzeReport:
+    llm = client_from_env(settings.llm_provider, settings.llm_model)
+    try:
+        analyzer = Analyzer(
+            repo,
+            Prefilter.from_yaml(settings.keywords_path),
+            llm,
+            batch_size=settings.llm_batch_size,
+            max_items=settings.llm_max_items,
+        )
+        report = analyzer.run()
+    finally:
+        if llm is not None:
+            llm.close()
+    if run_id is not None:
+        repo.record_run_llm_usage(
+            run_id, report.analyzed_llm + report.analyzed_extractive, report.llm_calls, report.input_tokens, report.output_tokens
+        )
+    print(
+        f"analysis: filtered out {report.filtered_out}/{report.scored} | LLM {report.analyzed_llm} | "
+        f"extractive {report.analyzed_extractive} | not relevant {report.irrelevant} | "
+        f"retirements changed {report.retirements_changed} | calls {report.llm_calls}"
+        + (" | QUOTA EXHAUSTED" if report.quota_exhausted else "")
+    )
+    return report
+
+
+def _cmd_analyze(args: argparse.Namespace, settings: Settings) -> int:
+    _analyze(Repository(connect(settings.db_path)), settings, run_id=None)
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace, settings: Settings) -> int:
+    registry = load_registry(settings.sources_path)
+    repo = Repository(connect(settings.db_path))
+    with HttpClient(settings.user_agent, settings.http_timeout_s) as http:
+        report = ingest(registry, repo, http)
+    print(f"run {report.run_id}: ingestion {report.status} | new {report.total('new')} | duplicates {report.total('duplicate')}")
+    _analyze(repo, settings, run_id=report.run_id)
+    return 0 if report.status != "failed" else 1
+
+
+def _cmd_deadlines(args: argparse.Namespace, settings: Settings) -> int:
+    repo = Repository(connect(settings.db_path))
+    rows = repo.retirements()
+    if not rows:
+        print("no retirements recorded yet")
+    for r in rows:
+        when = r["retirement_date"] or "data n.d."
+        print(f"{when:10} [{r['date_confidence']:9}] {r['status']:9} {r['feature_name'][:60]:60} {r['product_area'] or ''}")
+    return 0
 
 
 def _cmd_sources(args: argparse.Namespace, settings: Settings) -> int:
@@ -70,6 +126,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ingest", help="read every enabled source and store new items")
     p.add_argument("--source", action="append", help="only this source id (repeatable; also runs disabled ones)")
     p.set_defaults(func=_cmd_ingest)
+
+    sub.add_parser("analyze", help="pre-filter and analyse queued items (LLM or extractive)").set_defaults(func=_cmd_analyze)
+    sub.add_parser("run", help="ingest, then analyse").set_defaults(func=_cmd_run)
+    sub.add_parser("deadlines", help="retirements register, soonest first").set_defaults(func=_cmd_deadlines)
 
     sub.add_parser("sources", help="health of every source").set_defaults(func=_cmd_sources)
 

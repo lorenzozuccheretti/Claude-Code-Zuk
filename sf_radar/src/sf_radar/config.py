@@ -80,6 +80,14 @@ class Settings:
         default_factory=lambda: _env_path("SF_RADAR_SOURCES", PROJECT_ROOT / "config" / "sources.yaml")
     )
     http_timeout_s: float = field(default_factory=lambda: float(os.environ.get("SF_RADAR_HTTP_TIMEOUT", "25")))
+    keywords_path: Path = field(
+        default_factory=lambda: _env_path("SF_RADAR_KEYWORDS", PROJECT_ROOT / "config" / "keywords.yaml")
+    )
+    # LLM: "groq" (default, free plan), "gemini", "openrouter" or "none" (extractive only).
+    llm_provider: str = field(default_factory=lambda: os.environ.get("SF_RADAR_LLM_PROVIDER", "groq"))
+    llm_model: str | None = field(default_factory=lambda: os.environ.get("SF_RADAR_LLM_MODEL") or None)
+    llm_batch_size: int = field(default_factory=lambda: int(os.environ.get("SF_RADAR_LLM_BATCH", "5")))
+    llm_max_items: int = field(default_factory=lambda: int(os.environ.get("SF_RADAR_LLM_MAX_ITEMS", "60")))
     # An honest client name: sources that refuse automated clients are read
     # through other channels, never by pretending to be a browser.
     user_agent: str = "sf-radar/0.2 (+automated news digest; github.com)"

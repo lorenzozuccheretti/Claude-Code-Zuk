@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 
+from sf_radar.analysis.schemas import ItemAnalysis, RetirementInfo
 from sf_radar.config import SourceConfig
 from sf_radar.models import RawItem, ReleaseWindow
 from sf_radar.textutil import canonical_url, normalize_title, sha256
@@ -214,4 +216,149 @@ class Repository:
         return self.conn.execute(
             "SELECT * FROM releases WHERE last_end >= ? ORDER BY first_start, scope",
             (iso(now or utcnow()),),
+        ).fetchall()
+
+    # --- pre-filter and analysis -------------------------------------------
+    def source_tiers(self) -> dict[str, int]:
+        return {r["id"]: r["tier"] for r in self.conn.execute("SELECT id, tier FROM sources")}
+
+    def unscored_new_items(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM items WHERE status = 'new' AND prefilter_score IS NULL ORDER BY id"
+        ).fetchall()
+
+    def set_prefilter(self, item_id: int, score: int, passed: bool) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE items SET prefilter_score = ?, status = ? WHERE id = ?",
+                (score, "new" if passed else "filtered_out", item_id),
+            )
+
+    def analysis_candidates(self, limit: int) -> list[sqlite3.Row]:
+        """Highest score first, then newest: what matters most is analysed first."""
+        return self.conn.execute(
+            """
+            SELECT * FROM items WHERE status = 'new' AND prefilter_score IS NOT NULL
+            ORDER BY prefilter_score DESC, COALESCE(published_at, fetched_at) DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    def save_analysis(self, analysis: ItemAnalysis, model: str, prompt_version: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO analyses (item_id, category, urgency, relevance_score, title_it, executive_summary,
+                  action_item, products, needs_verification, model, prompt_version, analyzed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(item_id) DO UPDATE SET
+                  category=excluded.category, urgency=excluded.urgency, relevance_score=excluded.relevance_score,
+                  title_it=excluded.title_it, executive_summary=excluded.executive_summary,
+                  action_item=excluded.action_item, products=excluded.products,
+                  needs_verification=excluded.needs_verification, model=excluded.model,
+                  prompt_version=excluded.prompt_version, analyzed_at=excluded.analyzed_at
+                """,
+                (
+                    analysis.id,
+                    analysis.category,
+                    analysis.urgency,
+                    analysis.relevance_score,
+                    analysis.title_it,
+                    analysis.executive_summary,
+                    analysis.action_item,
+                    json.dumps(analysis.products, ensure_ascii=False),
+                    int(analysis.needs_verification),
+                    model,
+                    prompt_version,
+                    iso(utcnow()),
+                ),
+            )
+            self.conn.execute(
+                "UPDATE items SET status = ? WHERE id = ?",
+                ("analyzed" if analysis.relevant else "irrelevant", analysis.id),
+            )
+
+    def record_run_llm_usage(self, run_id: int, analyzed: int, calls: int, input_tokens: int, output_tokens: int) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE runs SET items_analyzed = items_analyzed + ?, llm_calls = llm_calls + ?,
+                  llm_input_tokens = llm_input_tokens + ?, llm_output_tokens = llm_output_tokens + ?
+                WHERE id = ?
+                """,
+                (analyzed, calls, input_tokens, output_tokens, run_id),
+            )
+
+    # --- retirements register ----------------------------------------------
+    _CONFIDENCE_RANK = {"tbd": 0, "estimated": 1, "confirmed": 2}
+
+    def upsert_retirement(self, info: RetirementInfo, item_id: int, announced_at: str | None) -> bool:
+        """Insert or update one retirement; log every change. True when something changed."""
+        now = iso(utcnow())
+        key = info.feature_key
+        new_date = info.retirement_date.isoformat() if info.retirement_date else None
+        new_enf = info.enforcement_date.isoformat() if info.enforcement_date else None
+        row = self.conn.execute("SELECT * FROM retirements WHERE feature_key = ?", (key,)).fetchone()
+
+        with self.conn:
+            if row is None:
+                cur = self.conn.execute(
+                    """
+                    INSERT INTO retirements (feature_key, feature_name, product_area, announced_at, retirement_date,
+                      enforcement_date, date_confidence, impact, migration_path, first_item_id, last_item_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (key, info.feature_name, info.product_area, announced_at, new_date, new_enf, info.date_confidence,
+                     info.impact, info.migration_path, item_id, item_id, now),
+                )
+                self._retirement_event(int(cur.lastrowid), item_id, "created", None, new_date, now)
+                return True
+
+            changed = False
+            rid = row["id"]
+            # A date is only replaced by one at least as certain as the stored one.
+            certain_enough = self._CONFIDENCE_RANK[info.date_confidence] >= self._CONFIDENCE_RANK[row["date_confidence"]]
+            if new_date and new_date != row["retirement_date"] and certain_enough:
+                postponed = bool(row["retirement_date"]) and new_date > row["retirement_date"]
+                self.conn.execute(
+                    "UPDATE retirements SET retirement_date=?, date_confidence=?, status=? WHERE id=?",
+                    (new_date, info.date_confidence, "postponed" if postponed else row["status"], rid),
+                )
+                self._retirement_event(rid, item_id, "date_changed", row["retirement_date"], new_date, now)
+                changed = True
+            if new_enf and new_enf != row["enforcement_date"] and certain_enough:
+                self.conn.execute("UPDATE retirements SET enforcement_date=? WHERE id=?", (new_enf, rid))
+                self._retirement_event(rid, item_id, "date_changed", row["enforcement_date"], new_enf, now)
+                changed = True
+            filled = {
+                col: val
+                for col, val in (("migration_path", info.migration_path), ("impact", info.impact), ("product_area", info.product_area))
+                if val and not row[col]
+            }
+            if filled:
+                sets = ", ".join(f"{c}=?" for c in filled)
+                self.conn.execute(f"UPDATE retirements SET {sets} WHERE id=?", (*filled.values(), rid))
+                self._retirement_event(rid, item_id, "info_updated", None, ", ".join(filled), now)
+                changed = True
+            self.conn.execute("UPDATE retirements SET last_item_id=?, updated_at=? WHERE id=?", (item_id, now, rid))
+            return changed
+
+    def _retirement_event(self, rid: int, item_id: int, change: str, old: str | None, new: str | None, now: str | None) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO retirement_events (retirement_id, item_id, change_type, old_value, new_value, observed_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (rid, item_id, change, old, new, now),
+        )
+
+    def retirements(self) -> list[sqlite3.Row]:
+        """Dated first (soonest first), undated last."""
+        return self.conn.execute(
+            """
+            SELECT r.*, i.url AS source_url FROM retirements r
+            LEFT JOIN items i ON i.id = r.last_item_id
+            WHERE r.status != 'cancelled'
+            ORDER BY r.retirement_date IS NULL, r.retirement_date, r.feature_name
+            """
         ).fetchall()

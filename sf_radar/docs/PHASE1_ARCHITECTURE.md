@@ -257,7 +257,7 @@ Vincoli confermati dall'utente: **taglio generico a 360°**, **nessun costo**, *
 | Componente | Scelta gratuita | Evidenza |
 |---|---|---|
 | Esecuzione | GitHub Actions (repo pubblico: minuti illimitati) | Workflow sonda eseguito con successo |
-| LLM | **GitHub Models** con il `GITHUB_TOKEN` integrato (nessuna chiave, nessun costo) | `gpt-4.1`, `gpt-4.1-mini`, `gpt-5-mini` → HTTP 200 dal runner |
+| LLM | ~~GitHub Models~~ → **Groq, piano gratuito** (`openai/gpt-oss-120b`), provider intercambiabile (Gemini, OpenRouter) o nessun LLM | Vedi la correzione in fondo |
 | Fonti bloccate | **Google News RSS** con query `site:` al posto del discovery agent a pagamento | Help, Developers Blog, Admin Blog e Salesforce Ben restituiscono titoli recenti |
 | Salesforce Ben | RSS diretto (200 dal runner) con **fallback automatico** su Google News | 403 dal container di sviluppo, 200 da GitHub |
 | Email | Gmail SMTP con App Password (secret GitHub) | — (Fase 4) |
@@ -269,3 +269,22 @@ Limiti noti del piano gratuito, gestiti nel design:
 - **Quota di GitHub Models.** Esistono limiti giornalieri per richieste e token: le notizie vanno analizzate a lotti (più item per chiamata). Se la quota finisce, il digest parte comunque in **modalità estrattiva** (titoli + estratti, senza LLM).
 - **Gli item da Google News contengono solo titolo, editore e data.** Il prompt deve vietare deduzioni non supportate dal testo e marcare "da verificare" ciò che si basa sul solo titolo.
 - **Rumore delle pagine Help** (aggiornamenti generici della documentazione). Lo gestisce il pre-filter della Fase 3.
+
+### Correzione (Fase 3): GitHub Models non è disponibile
+
+Il "200 OK" della sonda era un **falso positivo**: l'endpoint risponde `OK` in testo semplice a qualunque
+richiesta, anche senza autenticazione. La documentazione ufficiale conferma: *"As of July 30, 2026,
+GitHub Models has been fully retired."*
+
+Alternative gratuite verificate sulla documentazione dei provider il 2026-12-11:
+
+| Provider | Modello | Limiti piano gratuito | Uso dei dati | JSON con schema |
+|---|---|---|---|---|
+| **Groq** (scelto) | `openai/gpt-oss-120b` | 30 req/min, 1.000 req/giorno, 8K token/min, 200K token/giorno | Non conservati di default | Sì (strict) |
+| Gemini | `gemini-3.6-flash` | Non riportati in chiaro nella documentazione | **Usati per migliorare i prodotti Google** | Non verificato |
+| OpenRouter | modelli `:free` | 20 req/min, 50 req/giorno | Non dichiarato | Non dichiarato |
+
+Il design non dipende dal provider:
+- si cambia con `SF_RADAR_LLM_PROVIDER`;
+- senza chiave, o a quota esaurita, il digest esce comunque in **modalità estrattiva** (classificazione a
+regole ed estratto del testo, con le notizie basate sul solo titolo indicate come tali).
