@@ -362,3 +362,65 @@ class Repository:
             ORDER BY r.retirement_date IS NULL, r.retirement_date, r.feature_name
             """
         ).fetchall()
+
+    # --- digest and deliveries -----------------------------------------------
+    _DIGEST_SELECT = """
+        SELECT a.*, i.id AS item_id, i.url, i.title AS original_title, i.publisher, i.published_at,
+               i.source_id, s.name AS source_name, s.tier
+        FROM analyses a JOIN items i ON i.id = a.item_id JOIN sources s ON s.id = i.source_id
+        WHERE i.status = 'analyzed' AND a.relevance_score >= ?
+    """
+
+    def undelivered_analyses(self, channel: str, min_score: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            self._DIGEST_SELECT
+            + " AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = ? AND d.item_id = i.id AND d.status = 'sent')"
+            + " ORDER BY a.relevance_score DESC",
+            (min_score, channel),
+        ).fetchall()
+
+    def recent_analyses(self, since: datetime, min_score: int, limit: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            self._DIGEST_SELECT + " AND a.analyzed_at >= ? ORDER BY a.relevance_score DESC LIMIT ?",
+            (min_score, iso(since), limit),
+        ).fetchall()
+
+    def retirement_changes_since(self, since: datetime) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT e.*, r.feature_name FROM retirement_events e JOIN retirements r ON r.id = e.retirement_id
+            WHERE e.change_type = 'date_changed' AND e.observed_at >= ? ORDER BY e.observed_at
+            """,
+            (iso(since),),
+        ).fetchall()
+
+    def digest_sent_on(self, channel: str, day_key: str) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM deliveries WHERE channel = ? AND item_id IS NULL AND status = 'sent' AND artifact LIKE ?",
+                (channel, f"{day_key}%"),
+            ).fetchone()
+            is not None
+        )
+
+    def record_delivery(
+        self, run_id: int, channel: str, item_ids: list[int], artifact: str, status: str, error: str | None = None
+    ) -> None:
+        now = iso(utcnow())
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO deliveries (run_id, channel, item_id, artifact, status, sent_at, error) VALUES (?, ?, NULL, ?, ?, ?, ?)",
+                (run_id, channel, artifact, status, now, error),
+            )
+            if status == "sent":
+                self.conn.executemany(
+                    """
+                    INSERT INTO deliveries (run_id, channel, item_id, artifact, status, sent_at)
+                    VALUES (?, ?, ?, ?, 'sent', ?) ON CONFLICT DO NOTHING
+                    """,
+                    [(run_id, channel, item_id, artifact, now) for item_id in item_ids],
+                )
+
+    def latest_run_id(self) -> int | None:
+        row = self.conn.execute("SELECT MAX(id) FROM runs").fetchone()
+        return row[0] if row and row[0] is not None else None

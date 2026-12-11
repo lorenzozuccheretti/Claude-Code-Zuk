@@ -6,7 +6,7 @@ import json
 from datetime import date
 from typing import Any
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 
 SYSTEM_PROMPT = """\
 Sei un analista dell'ecosistema Salesforce al servizio di un Salesforce Practice / Delivery Manager \
@@ -20,6 +20,8 @@ impatti che il testo non riporta.
 - Alcuni item hanno solo il titolo (campo "body" vuoto): in quel caso imposta needs_verification=true \
 e scrivi l'executive_summary in modo prudente, partendo da ciò che il titolo afferma ("Il titolo \
 annuncia che…"), senza aggiungere dettagli.
+- Gli advisory Salesforce Trust iniziano con "Status: Active" o "Status: Resolved": un advisory \
+risolto non è urgente (al massimo MEDIO), salvo azioni ancora richieste ai clienti.
 - Scrivi in italiano professionale e conciso. Mantieni in inglese i nomi di prodotti e funzionalità \
 Salesforce (es. "Flow", "Connected App", "Agentforce").
 

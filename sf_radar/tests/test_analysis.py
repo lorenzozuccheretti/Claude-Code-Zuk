@@ -103,8 +103,14 @@ def test_empty_retirement_object_becomes_none():
 
 
 def test_extractive_classifies_without_inventing():
-    a = extractive.analyse(5, "Salesforce Authenticator Deprecation for B2C Commerce", None, 7)
-    assert (a.category, a.urgency, a.needs_verification) == ("DISMISSIONE_EOL", "ALTO", True)
+    today = date(2026, 12, 11)
+    a = extractive.analyse(5, "Salesforce Authenticator Deprecation for B2C Commerce", None, 7, today)
+    assert (a.category, a.urgency, a.needs_verification) == ("DISMISSIONE_EOL", "MEDIO", True)
+    soon = extractive.analyse(7, "OAuth User-Agent Flow Retirement by February 20, 2027", None, 7, today)
+    assert soon.urgency == "ALTO" and extractive.first_date(soon.title_it) == date(2027, 2, 20)
+    late = extractive.analyse(8, "Feature X retirement in March 2028", None, 7, today)
+    assert late.urgency == "MEDIO"
+    assert extractive.analyse(9, "Security Advisory: Knit Connected Applications", None, 7, today).urgency == "ALTO"
     assert "solo il titolo" in a.executive_summary
     b = extractive.analyse(6, "New Agent and MCP Pricing", "Salesforce confirmed the new pricing. It applies from February.", 4)
     assert b.category == "LICENSING_AI" and not b.needs_verification and "pricing" in b.executive_summary
@@ -187,3 +193,17 @@ def test_retirement_postponed_and_confidence_rules(repo):
     assert (row["retirement_date"], row["status"]) == ("2026-12-31", "postponed")
     events = [r["change_type"] for r in repo.conn.execute("SELECT change_type FROM retirement_events ORDER BY id")]
     assert events == ["created", "date_changed"]
+
+
+def test_backlog_older_than_max_age_is_not_analysed(repo):
+    repo.sync_sources([SourceConfig(id="news", name="News", kind="rss", url="https://x.example/feed", tier=1)])
+    old = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    repo.insert_item(RawItem(source_id="news", guid="o", url="https://x.example/o", title="Agentforce launch old", published_at=old), now=NOW)
+    repo.insert_item(RawItem(source_id="news", guid="n", url="https://x.example/n", title="Agentforce launch new", published_at=NOW), now=NOW)
+    report = Analyzer(repo, Prefilter.from_yaml(KEYWORDS), None, today=date(2026, 12, 11)).run()
+    assert report.filtered_out == 1 and report.analyzed_extractive == 1
+
+
+def test_resolved_trust_advisory_is_not_high_urgency():
+    a = extractive.analyse(1, "Security Advisory: Talent Rover Integrations", "Status: Resolved\nRe-enabled.", 7, date(2026, 12, 11))
+    assert a.urgency == "MEDIO"

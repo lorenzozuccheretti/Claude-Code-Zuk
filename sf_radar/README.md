@@ -5,8 +5,23 @@ licensing and security advisories, summarised for a Practice / Delivery
 Manager and delivered by email. Runs on free infrastructure (GitHub Actions,
 GitHub Models, Gmail SMTP).
 
-Status: **phases 2 (ingestion, deduplication) and 3 (pre-filter, LLM analysis,
-retirements register) done**; phase 4 (email delivery, schedule) next. Design: `docs/PHASE1_ARCHITECTURE.md`.
+Status: **all four phases built**: ingestion and deduplication, pre-filter and
+LLM analysis with a retirements register, email digest on a weekday schedule
+(`.github/workflows/sf-radar.yml`).
+
+## Set up (once, free)
+
+1. **Groq key**: create a free account at console.groq.com, then an API key.
+2. **Gmail App Password**: turn on 2-Step Verification on the Google account,
+   then create an App Password (Google Account → Security → App passwords).
+3. **GitHub secrets** (Settings → Secrets and variables → Actions):
+   `GROQ_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `MAIL_TO`.
+4. **Schedule**: GitHub runs scheduled workflows only from the default branch,
+   so the workflow starts on its own once this work is merged there.
+
+What arrives: on **Monday** a weekly recap (new items, retirements register,
+release calendar, the week's highlights), always sent; **Tuesday to Friday** a
+daily digest, only when there is something new. Design: `docs/PHASE1_ARCHITECTURE.md`.
 
 ## Run
 
@@ -21,6 +36,8 @@ python -m sf_radar releases          # upcoming major release windows (Trust API
 python -m sf_radar analyze           # pre-filter, then classify and summarise queued items
 python -m sf_radar run               # ingest + analyze
 python -m sf_radar deadlines         # retirements register, soonest first
+python -m sf_radar digest --dry-run  # render a preview in output/digests, send nothing
+python -m sf_radar digest --channels markdown,email   # auto: weekly Monday, daily Tue-Fri
 python -m pytest                     # offline tests (fixtures, mocked network)
 ```
 

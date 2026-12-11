@@ -88,6 +88,9 @@ class Settings:
     llm_model: str | None = field(default_factory=lambda: os.environ.get("SF_RADAR_LLM_MODEL") or None)
     llm_batch_size: int = field(default_factory=lambda: int(os.environ.get("SF_RADAR_LLM_BATCH", "5")))
     llm_max_items: int = field(default_factory=lambda: int(os.environ.get("SF_RADAR_LLM_MAX_ITEMS", "60")))
+    output_dir: Path = field(default_factory=lambda: _env_path("SF_RADAR_OUTPUT", PROJECT_ROOT / "output" / "digests"))
+    min_score: int = field(default_factory=lambda: int(os.environ.get("SF_RADAR_MIN_SCORE", "40")))
+    timezone: str = field(default_factory=lambda: os.environ.get("SF_RADAR_TZ", "Europe/Rome"))
     # An honest client name: sources that refuse automated clients are read
     # through other channels, never by pretending to be a browser.
     user_agent: str = "sf-radar/0.2 (+automated news digest; github.com)"

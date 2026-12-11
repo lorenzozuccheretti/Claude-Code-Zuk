@@ -5,10 +5,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sf_radar.analysis.analyzer import Analyzer, AnalyzeReport
 from sf_radar.analysis.llm import client_from_env
 from sf_radar.config import Settings, load_registry
+from sf_radar.delivery.channels import DeliveryError, make_channel
+from sf_radar.delivery.digest import build_digest
 from sf_radar.filtering.prefilter import Prefilter
 from sf_radar.http import HttpClient
 from sf_radar.logging_setup import setup_logging
@@ -80,6 +84,42 @@ def _cmd_run(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if report.status != "failed" else 1
 
 
+def _cmd_digest(args: argparse.Namespace, settings: Settings) -> int:
+    repo = Repository(connect(settings.db_path))
+    today = datetime.now(ZoneInfo(settings.timezone)).date()
+    mode = args.mode
+    if mode == "auto":
+        if today.weekday() >= 5 and not args.force:
+            print(f"{today}: weekend, no digest")
+            return 0
+        mode = "weekly" if today.weekday() == 0 else "daily"
+
+    run_id = repo.latest_run_id() or repo.start_run()
+    failures = 0
+    for name in [c.strip() for c in args.channels.split(",") if c.strip()]:
+        if not args.dry_run and not args.force and repo.digest_sent_on(name, today.isoformat()):
+            print(f"{name}: today's digest already sent, skipping")
+            continue
+        digest = build_digest(repo, today, mode, channel=name, min_score=settings.min_score)
+        if mode == "daily" and digest.is_empty and not args.force:
+            print(f"{name}: nothing new, no daily digest")
+            continue
+        if args.dry_run:
+            path = make_channel("markdown", settings.output_dir).send(digest)
+            print(f"{name}: DRY RUN, {len(digest.items)} items, subject: {digest.subject}\n  preview: {path.split(' ', 1)[1]}")
+            continue
+        try:
+            artifact = make_channel(name, settings.output_dir).send(digest)
+        except DeliveryError as exc:
+            failures += 1
+            log.error("%s delivery failed: %s", name, exc)
+            repo.record_delivery(run_id, name, [], f"{today.isoformat()} failed", "failed", str(exc)[:500])
+            continue
+        repo.record_delivery(run_id, name, [i.item_id for i in digest.items], artifact, "sent")
+        print(f"{name}: sent {mode} digest with {len(digest.items)} items ({digest.subject})")
+    return 1 if failures else 0
+
+
 def _cmd_deadlines(args: argparse.Namespace, settings: Settings) -> int:
     repo = Repository(connect(settings.db_path))
     rows = repo.retirements()
@@ -129,6 +169,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("analyze", help="pre-filter and analyse queued items (LLM or extractive)").set_defaults(func=_cmd_analyze)
     sub.add_parser("run", help="ingest, then analyse").set_defaults(func=_cmd_run)
+    p = sub.add_parser("digest", help="build and deliver the digest")
+    p.add_argument("--mode", choices=["auto", "daily", "weekly"], default="auto",
+                   help="auto: weekly on Monday, daily Tuesday-Friday, nothing at weekends")
+    p.add_argument("--channels", default="markdown", help="comma separated: markdown,email,slack,teams")
+    p.add_argument("--dry-run", action="store_true", help="render a preview, send and record nothing")
+    p.add_argument("--force", action="store_true", help="send even if empty, at weekends, or already sent today")
+    p.set_defaults(func=_cmd_digest)
+
     sub.add_parser("deadlines", help="retirements register, soonest first").set_defaults(func=_cmd_deadlines)
 
     sub.add_parser("sources", help="health of every source").set_defaults(func=_cmd_sources)

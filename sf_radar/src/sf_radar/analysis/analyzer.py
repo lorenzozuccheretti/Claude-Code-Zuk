@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
@@ -57,7 +57,9 @@ class Analyzer:
         batch_size: int = 5,
         max_items: int = 60,
         today: date | None = None,
+        max_age_days: int = 14,
     ) -> None:
+        self.max_age_days = max_age_days
         self.repo = repo
         self.prefilter = prefilter
         self.llm = llm
@@ -68,11 +70,16 @@ class Analyzer:
     # -- step 1 ------------------------------------------------------------
     def score_new_items(self, report: AnalyzeReport) -> None:
         tiers = self.repo.source_tiers()
+        # News older than this when first seen is backlog (first run, feeds that
+        # return a month of history): stored for dedup, never analysed or sent.
+        oldest = (self.today - timedelta(days=self.max_age_days)).isoformat()
         for row in self.repo.unscored_new_items():
             verdict = self.prefilter.score(row["source_id"], tiers.get(row["source_id"], 2), row["title"], row["content"] or row["summary"])
-            self.repo.set_prefilter(row["id"], verdict.score, verdict.passed)
+            stale = bool(row["published_at"]) and row["published_at"][:10] < oldest
+            passed = verdict.passed and not stale
+            self.repo.set_prefilter(row["id"], verdict.score, passed)
             report.scored += 1
-            report.filtered_out += not verdict.passed
+            report.filtered_out += not passed
 
     # -- step 2 ------------------------------------------------------------
     def _llm_batch(self, rows: list[sqlite3.Row], report: AnalyzeReport) -> dict[int, ItemAnalysis]:
@@ -125,7 +132,7 @@ class Analyzer:
                     self._store(row, analysis, self.llm.label if self.llm else "?", report)
                     report.analyzed_llm += 1
                 elif not llm_available:
-                    fallback = extractive.analyse(row["id"], row["title"], row["content"] or row["summary"], row["prefilter_score"] or 0)
+                    fallback = extractive.analyse(row["id"], row["title"], row["content"] or row["summary"], row["prefilter_score"] or 0, self.today)
                     self._store(row, fallback, extractive.MODEL_NAME, report)
                     report.analyzed_extractive += 1
                 # else: the LLM skipped it; it stays 'new' and is retried next run

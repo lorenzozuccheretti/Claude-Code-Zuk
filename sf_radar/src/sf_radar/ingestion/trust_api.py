@@ -39,7 +39,8 @@ def parse_messages(source_id: str, payload: bytes, limit: int) -> list[RawItem]:
             continue
         updates = [u.get("message", "") for u in msg.get("InformationalMessageUpdates") or []]
         body = "\n\n".join(filter(None, [msg.get("body"), *updates]))
-        text = html_to_text(body)
+        status = msg.get("status") or "n/a"
+        text = f"Status: {status}\n" + (html_to_text(body) or "")
         items.append(
             RawItem(
                 source_id=source_id,
@@ -48,7 +49,7 @@ def parse_messages(source_id: str, payload: bytes, limit: int) -> list[RawItem]:
                 title=msg["subject"].strip(),
                 published_at=parse_iso(msg.get("startDate") or msg.get("createdAt")),
                 publisher="Salesforce Trust",
-                summary=(text or "")[:500] or None,
+                summary=text[:500],
                 content=text,
             )
         )
