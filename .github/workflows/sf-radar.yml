@@ -1,0 +1,101 @@
+# SF Radar: Salesforce intelligence digest (sf_radar/), sent by email.
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   GROQ_API_KEY        free key from console.groq.com (without it: extractive mode, no AI)
+#   GMAIL_USER          the Gmail address that sends the digest
+#   GMAIL_APP_PASSWORD  a Google App Password (needs 2-Step Verification)
+#   MAIL_TO             recipient(s), comma separated
+#
+# Schedule: Monday = weekly recap (always sent), Tuesday-Friday = daily digest
+# only when there is something new. The SQLite history (dedup, retirements
+# register) is carried between runs in the Actions cache; GitHub evicts
+# caches unused for 7 days, so a pause longer than that restarts the history.
+# Nothing generated is committed: this repository is public.
+name: SF Radar digest
+
+on:
+  schedule:
+    # GitHub often starts scheduled runs late, so the main run sits at :17 and
+    # a backup follows; the backup sends nothing if the day's digest went out.
+    - cron: "17 5 * * 1-5"   # 06:17 Rome in winter, 07:17 in summer
+    - cron: "47 6 * * 1-5"   # backup
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Digest type"
+        type: choice
+        default: auto
+        options: [auto, daily, weekly]
+      force:
+        description: "Send even if empty or already sent today"
+        type: boolean
+        default: false
+  # End-to-end test before this branch is merged: editing sf_radar/.e2e-trigger
+  # runs the whole pipeline and sends a full (weekly, forced) digest.
+  push:
+    branches: [claude/charming-faraday-d9dq6f]
+    paths: [sf_radar/.e2e-trigger]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sf-radar
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sf_radar
+    env:
+      SF_RADAR_DB: data/sf_radar.db
+      SF_RADAR_LLM_PROVIDER: groq
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GMAIL_USER: ${{ secrets.GMAIL_USER }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sf_radar/pyproject.toml
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Restore history
+        uses: actions/cache/restore@v4
+        with:
+          path: sf_radar/data
+          key: sf-radar-db-${{ github.run_id }}
+          restore-keys: sf-radar-db-
+
+      - name: Ingest and analyse
+        run: python -m sf_radar run
+
+      - name: Send digest
+        env:
+          MODE: ${{ github.event_name == 'push' && 'weekly' || inputs.mode || 'auto' }}
+          FORCE: ${{ (github.event_name == 'push' || inputs.force) && '--force' || '' }}
+        run: python -m sf_radar digest --mode "$MODE" --channels markdown,email $FORCE
+
+      - name: Save history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: sf_radar/data
+          key: sf-radar-db-${{ github.run_id }}
+
+      - name: Run summary
+        if: always()
+        run: |
+          {
+            echo '### Sources'; echo '```'; python -m sf_radar sources; echo '```'
+            echo '### Retirements register'; echo '```'; python -m sf_radar deadlines; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
