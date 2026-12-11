@@ -1,0 +1,98 @@
+# Source registry. Every source is checked independently: one failing source
+# never stops the run, and three consecutive failures mark it "degraded" in
+# the digest.
+#
+# kind:
+#   rss            plain RSS/Atom feed (url)
+#   google_news    Google News RSS search (query); used for sites that block
+#                  automated clients, or that only exist as a JavaScript app
+#   trust_messages Salesforce Trust API general messages (security advisories)
+#   trust_releases Salesforce Trust API maintenances -> release calendar
+# tier: 1 = official and authoritative, 2 = official but broad, 3 = community.
+#
+# Reachability was verified on 2026-12-11 from a GitHub Actions runner
+# (see docs/PHASE1_ARCHITECTURE.md).
+
+defaults:
+  google_news_window_days: 14    # "when:14d": weekly blogs and missed runs; dedup drops repeats
+  max_items_per_source: 60
+
+sources:
+  # --- Official, direct --------------------------------------------------
+  - id: sf_newsroom
+    name: Salesforce Newsroom
+    kind: rss
+    url: https://www.salesforce.com/news/feed/
+    tier: 1
+
+  - id: sf_blog
+    name: Salesforce Blog
+    kind: rss
+    url: https://www.salesforce.com/blog/feed/
+    tier: 2
+
+  - id: trust_messages
+    name: Salesforce Trust - Security & Service Advisories
+    kind: trust_messages
+    url: https://api.status.salesforce.com/v1/generalMessages
+    tier: 1
+
+  - id: trust_releases
+    name: Salesforce Trust - Release Calendar
+    kind: trust_releases
+    url: https://api.status.salesforce.com/v1/maintenances
+    tier: 1
+
+  # --- Official, via Google News (direct access blocked or JS-only) -----
+  - id: gn_help_retirements
+    name: Salesforce Help - Retirements & Deprecations
+    kind: google_news
+    query: >-
+      site:help.salesforce.com (retirement OR retire OR retiring OR deprecation
+      OR deprecated OR "end of life" OR "end of support" OR "release update"
+      OR enforcement OR enforce)
+    tier: 1
+
+  - id: gn_sf_retirements
+    name: Salesforce.com - Retirement announcements
+    kind: google_news
+    query: >-
+      site:salesforce.com -site:careers.salesforce.com (retirement OR retire
+      OR retiring OR deprecation OR "end of life" OR "end of support")
+    tier: 1
+
+  - id: gn_dev_blog
+    name: Salesforce Developers Blog
+    kind: google_news
+    query: site:developer.salesforce.com/blogs
+    tier: 1
+
+  - id: gn_admin_blog
+    name: Salesforce Admins Blog
+    kind: google_news
+    query: site:admin.salesforce.com
+    tier: 1
+
+  # --- Community, high technical signal ---------------------------------
+  - id: sfben
+    name: Salesforce Ben
+    kind: rss
+    url: https://www.salesforceben.com/feed/
+    tier: 3
+    # Answers from GitHub runners, 403 from some datacenter ranges.
+    fallback: gn_sfben
+
+  - id: gn_sfben
+    name: Salesforce Ben (via Google News)
+    kind: google_news
+    query: site:salesforceben.com
+    tier: 3
+    enabled: false   # switched on automatically when `sfben` fails
+
+  # --- Off by default: low signal for delivery management ---------------
+  - id: sf_engineering
+    name: Salesforce Engineering Blog
+    kind: rss
+    url: https://engineering.salesforce.com/feed/
+    tier: 3
+    enabled: false

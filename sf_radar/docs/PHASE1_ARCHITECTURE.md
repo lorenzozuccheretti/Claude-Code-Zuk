@@ -247,3 +247,25 @@ CREATE TABLE deliveries (
 - Analisi con `claude-opus-5-5` (4 $/20 $ per MTok): circa 3k token in e 600 out per item ≈ **0,02 $/item**, quindi meno di 0,30 $/giorno.
 - Discovery: circa 5-10 web search al giorno (prezzo per ricerca da verificare sul listino corrente).
 - **Totale stimato: meno di 15 $/mese.** Il costo non è un vincolo decisionale.
+
+---
+
+## 7. Aggiornamento dopo l'approvazione (2026-12-11): architettura a costo zero
+
+Vincoli confermati dall'utente: **taglio generico a 360°**, **nessun costo**, **digest via email** sulla casella Gmail personale.
+
+| Componente | Scelta gratuita | Evidenza |
+|---|---|---|
+| Esecuzione | GitHub Actions (repo pubblico: minuti illimitati) | Workflow sonda eseguito con successo |
+| LLM | **GitHub Models** con il `GITHUB_TOKEN` integrato (nessuna chiave, nessun costo) | `gpt-4.1`, `gpt-4.1-mini`, `gpt-5-mini` → HTTP 200 dal runner |
+| Fonti bloccate | **Google News RSS** con query `site:` al posto del discovery agent a pagamento | Help, Developers Blog, Admin Blog e Salesforce Ben restituiscono titoli recenti |
+| Salesforce Ben | RSS diretto (200 dal runner) con **fallback automatico** su Google News | 403 dal container di sviluppo, 200 da GitHub |
+| Email | Gmail SMTP con App Password (secret GitHub) | — (Fase 4) |
+| Persistenza | SQLite nella cache di Actions; **nessun digest né DB committati** (il repo è pubblico) | — (Fase 4) |
+
+Il "discovery agent" basato su Claude `web_search` (sezione 1, livello 2) è **sostituito da Google News**, che è gratuito. La Claude API resta un'opzione a pagamento se in futuro servisse più profondità.
+
+Limiti noti del piano gratuito, gestiti nel design:
+- **Quota di GitHub Models.** Esistono limiti giornalieri per richieste e token: le notizie vanno analizzate a lotti (più item per chiamata). Se la quota finisce, il digest parte comunque in **modalità estrattiva** (titoli + estratti, senza LLM).
+- **Gli item da Google News contengono solo titolo, editore e data.** Il prompt deve vietare deduzioni non supportate dal testo e marcare "da verificare" ciò che si basa sul solo titolo.
+- **Rumore delle pagine Help** (aggiornamenti generici della documentazione). Lo gestisce il pre-filter della Fase 3.

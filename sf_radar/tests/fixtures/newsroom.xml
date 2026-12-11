@@ -1,0 +1,79 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:ns2="com-wordpress:feed-additions:1" xmlns:sy="http://purl.org/rss/1.0/modules/syndication/" version="2.0">
+
+<channel>
+	<title>Salesforce</title>
+	<atom:link href="https://www.salesforce.com/news/feed/?bc=OTH" rel="self" type="application/rss+xml" />
+	<link>https://www.salesforce.com/news/</link>
+	<description>Get the latest Salesforce press releases, announcements, stories, and media contacts. See today’s CRM news.</description>
+	<lastBuildDate>Fri, 11 Dec 2026 18:03:23 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	<generator>https://wordpress.org/?v=7.1.5</generator>
+
+<image>
+	<url>https://www.salesforce.com/news/wp-content/uploads/sites/3/2026/07/salesforce-favicon.svg?w=32</url>
+	<title>Salesforce</title>
+	<link>https://www.salesforce.com/news/</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+<ns2:site>218239395</ns2:site>	<item>
+		<title>Reimagining Workforce Forecasting and Planning with Moirai Time-Series Model</title>
+		<link>https://www.salesforce.com/news/linked-content/reimagining-workforce-forecasting-and-planning-with-moirai-time-series-model/</link>
+		
+		<dc:creator>Salesforce Newsroom</dc:creator>
+		<pubDate>Fri, 11 Dec 2026 16:00:04 +0000</pubDate>
+				<guid isPermaLink="false">https://www.salesforce.com/?post_type=sf_linked_content&amp;p=97870</guid>
+
+					<description />
+										<content:encoded />
+					
+		
+		
+		<ns2:post-id>97870</ns2:post-id>	</item>
+		<item>
+		<title>As Shopping Goes AI, Brand Agents Step up as Stores’ Star Associates</title>
+		<link>https://www.salesforce.com/news/stories/ai-shopping-brand-agents/</link>
+		
+		<dc:creator>Alex Davies</dc:creator>
+		<pubDate>Thu, 10 Dec 2026 18:30:00 +0000</pubDate>
+				<category>Uncategorized</category>
+		<guid isPermaLink="false">https://www.salesforce.com/?p=97707</guid>
+
+					<description>Personal agents can automate the shopping list — but brands looking to provide a premium shopping experience need agents of their own.</description>
+										<content:encoded>
+&lt;p class="wp-block-paragraph"&gt;When Nitin Mangtani says he enjoys shopping, he’s not talking about hunting down good deals on shaving cream.&amp;nbsp;&lt;/p&gt;
+
+
+
+&lt;p class="wp-block-paragraph"&gt;“There are certain things you want AI to do for you — chores you don’t enjoy,” said Mangtani, EVP and GM of commerce at Salesforce. He wants a personal agent to procure his next can of Gillette (at a reasonable price) before the current one runs out.&amp;nbsp;&lt;/p&gt;
+
+
+
+&lt;p class="wp-block-paragraph"&gt;For the growing number of consumers who use personal AI agents, Mangtani said, that kind of routine replenishment will soo</content:encoded>
+					
+		
+		
+		<ns2:post-id>97707</ns2:post-id>	</item>
+		<item>
+		<title>Google Cloud and Salesforce Launch Geminiforce so Sellers Can Prep, Pitch, and Follow Up Without Switching Apps</title>
+		<link>https://www.salesforce.com/news/stories/geminiforce-announcement/</link>
+		
+		<dc:creator />
+		<pubDate>Wed, 09 Dec 2026 14:30:00 +0000</pubDate>
+				<category>Uncategorized</category>
+		<guid isPermaLink="false">https://www.salesforce.com/?p=97686</guid>
+
+					<description>Expanded partnership enables sellers to work with Salesforce from the Gemini agent, improves bidirectional integrations between Slack and Gemini, and brings Tableau visualizations into Gemini, while preserving the security and governance settings of each platform</description>
+										<content:encoded>
+&lt;p class="wp-block-paragraph"&gt;&lt;strong&gt;SAN FRANCISCO — Dec. 9, 2026 —&lt;/strong&gt; Today, Google Cloud and Salesforce announced Geminiforce, an expanded strategic partnership that connects Salesforce, &lt;a href="https://slack.com/" target="_blank" rel="noreferrer noopener"&gt;Slack&lt;/a&gt;, and &lt;a href="https://www.tableau.com/" target="_blank" rel="noreferrer noopener"&gt;Tableau&lt;/a&gt; with the Gemini agent, Google&amp;#8217;s universal agent for work that includes frontier model choice and built-in enterprise governance. The announcement includes the launch of Salesforce in Gemini, a flagship enterprise plugin fo</content:encoded>
+					
+		
+		
+		<ns2:post-id>97686</ns2:post-id>	</item>
+		</channel>
+</rss>
