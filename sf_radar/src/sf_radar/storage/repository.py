@@ -424,3 +424,21 @@ class Repository:
     def latest_run_id(self) -> int | None:
         row = self.conn.execute("SELECT MAX(id) FROM runs").fetchone()
         return row[0] if row and row[0] is not None else None
+
+    # --- review ----------------------------------------------------------------
+    def requeue_extractive(self) -> int:
+        """Send items summarised without AI back to the queue (e.g. after a quota outage)."""
+        with self.conn:
+            ids = [r[0] for r in self.conn.execute("SELECT item_id FROM analyses WHERE model = 'extractive'")]
+            self.conn.executemany("DELETE FROM analyses WHERE item_id = ?", [(i,) for i in ids])
+            self.conn.executemany("UPDATE items SET status = 'new' WHERE id = ?", [(i,) for i in ids])
+        return len(ids)
+
+    def latest_analyses(self, limit: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT a.*, i.title AS original_title, i.source_id FROM analyses a JOIN items i ON i.id = a.item_id
+            ORDER BY a.analyzed_at DESC, a.relevance_score DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()

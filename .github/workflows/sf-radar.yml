@@ -76,6 +76,10 @@ jobs:
           key: sf-radar-db-${{ github.run_id }}
           restore-keys: sf-radar-db-
 
+      - name: Re-analyse items summarised without AI (end-to-end test only)
+        if: github.event_name == 'push'
+        run: python -m sf_radar analyze --requeue-extractive
+
       - name: Ingest and analyse
         run: python -m sf_radar run
 
@@ -91,6 +95,10 @@ jobs:
         with:
           path: sf_radar/data
           key: sf-radar-db-${{ github.run_id }}
+
+      - name: Review the latest analyses
+        if: always()
+        run: python -m sf_radar review --limit 25
 
       - name: Run summary
         if: always()

@@ -70,7 +70,20 @@ def _analyze(repo: Repository, settings: Settings, run_id: int | None) -> Analyz
 
 
 def _cmd_analyze(args: argparse.Namespace, settings: Settings) -> int:
-    _analyze(Repository(connect(settings.db_path)), settings, run_id=None)
+    repo = Repository(connect(settings.db_path))
+    if args.requeue_extractive:
+        print(f"requeued {repo.requeue_extractive()} items summarised without AI")
+    _analyze(repo, settings, run_id=None)
+    return 0
+
+
+def _cmd_review(args: argparse.Namespace, settings: Settings) -> int:
+    repo = Repository(connect(settings.db_path))
+    for r in repo.latest_analyses(args.limit):
+        print(f"[{r['category']}|{r['urgency']}|{r['relevance_score']}] {r['title_it']}  ({r['model']}, {r['source_id']})")
+        print(f"   orig:    {r['original_title'][:120]}")
+        print(f"   summary: {r['executive_summary']}")
+        print(f"   action:  {r['action_item']}\n")
     return 0
 
 
@@ -167,7 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", action="append", help="only this source id (repeatable; also runs disabled ones)")
     p.set_defaults(func=_cmd_ingest)
 
-    sub.add_parser("analyze", help="pre-filter and analyse queued items (LLM or extractive)").set_defaults(func=_cmd_analyze)
+    p = sub.add_parser("analyze", help="pre-filter and analyse queued items (LLM or extractive)")
+    p.add_argument("--requeue-extractive", action="store_true", help="re-analyse items summarised without AI")
+    p.set_defaults(func=_cmd_analyze)
+
+    p = sub.add_parser("review", help="print the latest analyses (quality check)")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=_cmd_review)
     sub.add_parser("run", help="ingest, then analyse").set_defaults(func=_cmd_run)
     p = sub.add_parser("digest", help="build and deliver the digest")
     p.add_argument("--mode", choices=["auto", "daily", "weekly"], default="auto",

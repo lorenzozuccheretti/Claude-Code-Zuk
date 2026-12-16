@@ -41,8 +41,10 @@ def _analysis(item_id: int, **over) -> dict:
 
 
 def _client(handler, sleeps=None) -> LLMClient:
+    from dataclasses import replace
+
     return LLMClient(
-        PROVIDERS["groq"], "test-key", transport=httpx.MockTransport(handler),
+        replace(PROVIDERS["groq"], min_interval_s=0.0), "test-key", transport=httpx.MockTransport(handler),
         sleep=(sleeps.append if sleeps is not None else (lambda s: None)),
     )
 
@@ -74,7 +76,30 @@ def test_client_waits_on_short_rate_limit_then_succeeds():
         return _completion([_analysis(1)])
 
     assert _client(handler, sleeps).complete_json("s", "u", RESPONSE_SCHEMA).data["items"]
-    assert sleeps == [7.0]
+    assert sleeps == [8.0]
+
+
+def test_per_minute_cap_does_not_count_as_exhausted_quota():
+    calls, sleeps = {"n": 0}, []
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] <= 4:  # more short waits than `attempts`
+            return httpx.Response(429, headers={"retry-after": "12"}, text="TPM")
+        return _completion([_analysis(1)])
+
+    assert _client(handler, sleeps).complete_json("s", "u", RESPONSE_SCHEMA, attempts=3).data["items"]
+    assert sleeps == [13.0] * 4
+
+
+def test_calls_are_spaced_by_min_interval():
+    sleeps, now = [], {"t": 0.0}
+    client = LLMClient(PROVIDERS["groq"], "k", transport=httpx.MockTransport(lambda r: _completion([_analysis(1)])),
+                       sleep=sleeps.append, clock=lambda: now["t"])
+    client.complete_json("s", "u", RESPONSE_SCHEMA)
+    now["t"] = 10.0
+    client.complete_json("s", "u", RESPONSE_SCHEMA)
+    assert sleeps == [30.0]
 
 
 def test_client_raises_quota_exceeded_on_long_wait_or_bad_key():

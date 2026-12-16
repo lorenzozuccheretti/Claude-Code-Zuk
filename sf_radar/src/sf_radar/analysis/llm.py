@@ -34,6 +34,8 @@ class ProviderSpec:
     key_env: str
     json_mode: str  # "json_schema" (strict) or "json_object"
     extra_body: dict[str, Any] = field(default_factory=dict)
+    # Pause between calls so a tokens-per-minute cap is not hit in the first place.
+    min_interval_s: float = 0.0
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -46,6 +48,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         key_env="GROQ_API_KEY",
         json_mode="json_schema",
         extra_body={"reasoning_effort": "low"},
+        min_interval_s=40.0,  # ~4K tokens per batch against an 8K tokens/minute cap
     ),
     # Free tier: content may be used by Google to improve its products (public news only here).
     "gemini": ProviderSpec(
@@ -92,7 +95,12 @@ class LLMClient:
         max_wait_s: float = 90.0,
         transport: httpx.BaseTransport | None = None,
         sleep: Any = time.sleep,
+        clock: Any = time.monotonic,
+        max_rate_waits: int = 8,
     ) -> None:
+        self._clock = clock
+        self._last_call: float | None = None
+        self.max_rate_waits = max_rate_waits
         self.spec = spec
         self.model = model or spec.default_model
         self.max_wait_s = max_wait_s
@@ -131,7 +139,14 @@ class LLMClient:
             **self.spec.extra_body,
         }
         last_error = "no attempt made"
-        for attempt in range(1, attempts + 1):
+        attempt, rate_waits = 0, 0
+        while attempt < attempts:
+            attempt += 1
+            if self._last_call is not None and self.spec.min_interval_s:
+                gap = self.spec.min_interval_s - (self._clock() - self._last_call)
+                if gap > 0:
+                    self._sleep(gap)
+            self._last_call = self._clock()
             try:
                 resp = self._http.post("/chat/completions", json=body)
             except httpx.TransportError as exc:
@@ -140,11 +155,15 @@ class LLMClient:
                 continue
 
             if resp.status_code == 429:
+                # A short wait is a per-minute cap: wait and retry without using up an
+                # attempt. A long one (or none) is the daily quota: stop for this run.
                 wait = _retry_after_seconds(resp)
-                if wait is None or wait > self.max_wait_s or attempt == attempts:
+                if wait is None or wait > self.max_wait_s or rate_waits >= self.max_rate_waits:
                     raise QuotaExceeded(f"{self.label} rate limit: {resp.text[:200]}")
-                log.info("%s rate limited, waiting %.0fs", self.label, wait)
-                self._sleep(wait)
+                rate_waits += 1
+                attempt -= 1
+                log.info("%s rate limited, waiting %.0fs", self.label, wait + 1)
+                self._sleep(wait + 1)
                 continue
             if resp.status_code in (401, 403):
                 raise QuotaExceeded(f"{self.label} refused the key (HTTP {resp.status_code})")
