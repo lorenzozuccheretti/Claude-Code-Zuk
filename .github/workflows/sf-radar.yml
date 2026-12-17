@@ -15,10 +15,19 @@ name: SF Radar digest
 
 on:
   schedule:
-    # GitHub often starts scheduled runs late, so the main run sits at :17 and
-    # a backup follows; the backup sends nothing if the day's digest went out.
-    - cron: "17 5 * * 1-5"   # 06:17 Rome in winter, 07:17 in summer
-    - cron: "47 6 * * 1-5"   # backup
+    # Target: email in the inbox around 09:00 Italian time on weekdays.
+    # GitHub cron runs in UTC with no daylight saving, so three runs are
+    # scheduled and the "gate" job lets through only those that start between
+    # 08:00 and 10:59 Rome time. The first one that passes sends the digest;
+    # the others are backups for runs GitHub delays or drops, and send nothing
+    # once the day's digest is out. A run takes about 10 minutes.
+    #   UTC    winter (CET)        summer (CEST)
+    #   06:40  07:40 skipped       08:40 main run
+    #   07:40  08:40 main run      09:40 backup
+    #   08:40  09:40 backup        10:40 backup
+    - cron: "40 6 * * 1-5"
+    - cron: "40 7 * * 1-5"
+    - cron: "40 8 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -30,11 +39,6 @@ on:
         description: "Send even if empty or already sent today"
         type: boolean
         default: false
-  # End-to-end test before this branch is merged: editing sf_radar/.e2e-trigger
-  # runs the whole pipeline and sends a full (weekly, forced) digest.
-  push:
-    branches: [claude/charming-faraday-d9dq6f]
-    paths: [sf_radar/.e2e-trigger]
 
 permissions:
   contents: read
@@ -44,7 +48,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          hour=$(TZ=Europe/Rome date +%-H)
+          go=true
+          if [ "$EVENT" = schedule ] && { [ "$hour" -lt 8 ] || [ "$hour" -ge 11 ]; }; then go=false; fi
+          echo "Rome hour $hour, event $EVENT, run: $go"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
   digest:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -76,17 +97,13 @@ jobs:
           key: sf-radar-db-${{ github.run_id }}
           restore-keys: sf-radar-db-
 
-      - name: Re-analyse items summarised without AI (end-to-end test only)
-        if: github.event_name == 'push'
-        run: python -m sf_radar analyze --requeue-extractive
-
       - name: Ingest and analyse
         run: python -m sf_radar run
 
       - name: Send digest
         env:
-          MODE: ${{ github.event_name == 'push' && 'weekly' || inputs.mode || 'auto' }}
-          FORCE: ${{ (github.event_name == 'push' || inputs.force) && '--force' || '' }}
+          MODE: ${{ inputs.mode || 'auto' }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
         run: python -m sf_radar digest --mode "$MODE" --channels markdown,email $FORCE
 
       - name: Save history

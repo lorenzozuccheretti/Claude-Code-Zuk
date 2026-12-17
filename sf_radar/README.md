@@ -17,9 +17,11 @@ LLM analysis with a retirements register, email digest on a weekday schedule
 3. **GitHub secrets** (Settings → Secrets and variables → Actions):
    `GROQ_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `MAIL_TO`.
 4. **Schedule**: GitHub runs scheduled workflows only from the default branch,
-   so the workflow starts on its own once this work is merged there.
+   so the workflow starts on its own once this work is merged there. GitHub cron
+   is UTC only: three runs are scheduled and a gate job keeps the one that
+   starts between 08:00 and 10:59 Rome time, so daylight saving needs no edit.
 
-What arrives: on **Monday** a weekly recap (new items, retirements register,
+What arrives, around **09:00 Italian time** on weekdays: on **Monday** a weekly recap (new items, retirements register,
 release calendar, the week's highlights), always sent; **Tuesday to Friday** a
 daily digest, only when there is something new. Design: `docs/PHASE1_ARCHITECTURE.md`.
 
