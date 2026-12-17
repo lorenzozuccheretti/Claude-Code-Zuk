@@ -1,0 +1,64 @@
+# Deterministic pre-filter: decides which items are worth an LLM call.
+# score = tier base + sum of matched rule weights (each rule counts once).
+# Rules with `scope: title` look at the headline only (noise rules: a body
+# that mentions "senior manager" is not a job posting).
+# Items below `threshold` are stored as `filtered_out` and never analysed.
+# The briefing is deliberately broad (360°), so the threshold is low: the
+# filter only removes clear noise and keeps the LLM within its free quota.
+
+threshold: 2
+
+tier_base:
+  1: 2   # official and authoritative: passes unless clearly noise
+  2: 0   # official but broad (marketing blog): needs a product/topic signal
+  3: 2   # community, technical (often headline only: keep unless clearly noise)
+
+# Sources whose body we never see (Google News): only the title is matched.
+# For the Help query, Google matched the keyword somewhere in a page we
+# cannot read, so the title itself must carry the signal.
+require_title_signal:
+  - gn_help_retirements
+  - gn_sf_retirements
+
+rules:
+  # --- Retirements, deprecations, enforcement ---------------------------
+  - name: retirement
+    weight: 5
+    pattern: '\b(retir(e|es|ed|ing|ement)|deprecat\w*|end[- ]of[- ](life|support|sale)|eol|sunset\w*|discontinu\w*|no longer (supported|available))\b'
+  - name: enforcement
+    weight: 4
+    pattern: '\b(enforc\w*|release update|critical update|mandatory|required by|must (migrate|update|upgrade)|breaking change)\b'
+  - name: migration
+    weight: 2
+    pattern: '\b(migrat\w*|replac(e|ed|es|ing|ement)|transition to|move to)\b'
+  # --- Security --------------------------------------------------------
+  - name: security
+    weight: 4
+    pattern: '\b(security (advisory|advisories|changes?|alerts?|updates?|requirements?)|vulnerab\w*|cve-\d{4}|mfa|multi-factor|phishing|breach|suspicious activity|connected apps?|external client apps?|oauth|tokens?|encryption|identity)\b'
+  # --- Licensing, pricing, packaging -------------------------------------
+  - name: licensing
+    weight: 4
+    pattern: '\b(pric(e|es|ing)|licens\w*|edition\w*|sku|packag\w*|bundle|per[- ](user|conversation|action)|flex credits?|consumption)\b'
+  # --- Product and platform topics ----------------------------------------
+  - name: ai_data
+    weight: 3
+    pattern: '\b(agentforce|data cloud|data 360|einstein|copilot|mcp|agentic|ai agents?|prompt builder|atlas)\b'
+  - name: release
+    weight: 3
+    pattern: '\b(release notes?|(spring|summer|winter) ?.?\d{2}|generally available|\bga\b|beta|pilot|new features?|launch\w*|announc\w*)\b'
+  - name: platform
+    weight: 2
+    pattern: '\b(api|apex|flow|lightning|lwc|experience cloud|sales cloud|service cloud|marketing cloud|commerce cloud|slack|tableau|mulesoft|heroku|field service|omnistudio|industries|health cloud|financial services cloud|sandbox|devops|metadata|integration)\b'
+  # --- Noise -------------------------------------------------------------
+  - name: finance_noise
+    scope: title
+    weight: -6
+    pattern: '\b(stock|shares|investors?|s&p 500|nasdaq|nyse|price target|analyst ratings?|falling knife|buy rating|dividend)\b'
+  - name: jobs_noise
+    scope: title
+    weight: -8
+    pattern: '\b(software engineer|account executive|job opening|we.re hiring|careers?)\b|\b(lead|senior|principal|staff) [a-z ]*(engineer|manager|architect)\b'
+  - name: generic_marketing
+    scope: title
+    weight: -2
+    pattern: '\b(how to start an? |tips for small business|holiday shoppers|customer story|webinar)\b'

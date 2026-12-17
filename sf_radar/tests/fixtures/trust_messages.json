@@ -1,0 +1,74 @@
+[
+ {
+  "id": 20000271,
+  "subject": "Security Advisory: Salesforce Disables Talent Rover Integrations",
+  "body": "Salesforce has disabled Talent Rover connected apps and managed packages as a precaution after identifying suspicious use of access tokens associated with the third-party provider, which is owned by Bullhorn. This was a security measure taken to protect customers, not a disruption to the Salesforce platform. The issue did not arise from a vulnerability within the Salesforce platform. The affected ",
+  "incidentId": null,
+  "publicView": true,
+  "startDate": "2026-11-10T23:16:00.000Z",
+  "endDate": "2026-11-17T20:00:00.000Z",
+  "createdAt": "2026-11-10T23:16:04.134Z",
+  "updatedAt": "2026-11-11T18:22:24.279Z",
+  "externalId": null,
+  "isVisibleWhenClosed": false,
+  "isVisible": true,
+  "informationalMessageType": "informationalMessage",
+  "status": "Resolved",
+  "timeline": [],
+  "productKeys": [],
+  "InformationalMessageUpdates": [
+   {
+    "id": 20000472,
+    "message": "Following our November 10 security advisory, Salesforce has re-enabled the Talent Rover connected apps and managed packages following security remediation by Bullhorn"
+   }
+  ]
+ },
+ {
+  "id": 20000244,
+  "subject": "Security Advisory: Protecting Experience Cloud Sites from Guest User Misconfigurations ",
+  "body": "Salesforce is actively monitoring threat activity targeting public-facing Experience Cloud sites, including attempts to take advantage of overly permissive guest user configurations.\n\nAt this time, we have not identified any vulnerability inherent to the Salesforce platform associated with this activity. These attempts are focused on customer configuration settings that, if not properly secured, m",
+  "incidentId": null,
+  "publicView": true,
+  "startDate": "2026-03-08T04:00:00.000Z",
+  "endDate": "2026-09-30T13:13:00.000Z",
+  "createdAt": "2026-03-07T23:06:36.591Z",
+  "updatedAt": "2026-09-30T13:16:35.751Z",
+  "externalId": null,
+  "isVisibleWhenClosed": false,
+  "isVisible": true,
+  "informationalMessageType": "informationalMessage",
+  "status": "Resolved",
+  "timeline": [],
+  "productKeys": [],
+  "InformationalMessageUpdates": [
+   {
+    "id": 20000406,
+    "message": "Salesforce is actively monitoring threat activity targeting public-facing Experience Cloud sites, including attempts to take advantage of overly permissive guest user configurations.\n\nWe have identifi"
+   }
+  ]
+ },
+ {
+  "id": 20000224,
+  "subject": "Security Advisory: Ongoing Response to Social Engineering Threats",
+  "body": "We are aware of recent extortion attempts by threat actors, which we have investigated in partnership with external experts and authorities. Our findings indicate these attempts relate to past or unsubstantiated incidents, and we remain engaged with affected customers to provide support. At this time, there is no indication that the Salesforce platform has been compromised, nor is this activity re",
+  "incidentId": null,
+  "publicView": true,
+  "startDate": "2025-10-02T14:50:00.000Z",
+  "endDate": "2026-09-30T13:13:00.000Z",
+  "createdAt": "2025-10-02T15:58:29.023Z",
+  "updatedAt": "2026-09-30T13:16:53.075Z",
+  "externalId": null,
+  "isVisibleWhenClosed": false,
+  "isVisible": true,
+  "informationalMessageType": "informationalMessage",
+  "status": "Resolved",
+  "timeline": [],
+  "productKeys": [],
+  "InformationalMessageUpdates": [
+   {
+    "id": 20000402,
+    "message": "Salesforce is monitoring social engineering campaigns targeting third-party identity providers (IdPs) across the industry. In these attacks, threat actors use fraudulent login pages or impersonate IT "
+   }
+  ]
+ }
+]
