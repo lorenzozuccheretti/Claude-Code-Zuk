@@ -95,6 +95,52 @@ def closing(
         console.print(f"[yellow]•[/] {escape(e)}")
 
 
+@agent_app.command("markets-check")
+def markets_check(
+    sports: Annotated[str, typer.Option(help="Odds API sport keys, comma-separated")] = "soccer_epl,soccer_italy_serie_a",
+    regions: Annotated[str, typer.Option(help="Bookmaker regions to ask for")] = "eu,uk",
+    markets: Annotated[str, typer.Option(help="Markets to look for")] = "alternate_totals_corners,alternate_totals_cards",
+) -> None:
+    """One-off check: which bookmakers quote corners/cards for the next fixture (about 12 credits)."""
+    from datetime import datetime, timedelta
+
+    from src.data.ingest_odds_api import OddsApiClient
+
+    s = get_agent_settings()
+    wanted = set(markets.split(","))
+
+    async def run() -> None:
+        with session(s.db_file) as con:
+            async with OddsApiClient(s, con) as api:
+                for sport in sports.split(","):
+                    soon = datetime.now(timezone.utc) + timedelta(hours=2)
+                    upcoming = [e for e in await api.events(sport)
+                                if datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) > soon]
+                    if not upcoming:
+                        console.print(f"{sport}: no upcoming events")
+                        continue
+                    ev = upcoming[0]
+                    console.rule(f"{sport}: {ev['home_team']} v {ev['away_team']} ({ev['commence_time']})")
+                    listed = await api.event_markets(sport, ev["id"], regions)
+                    books = listed.get("bookmakers", [])
+                    console.print(f"{len(books)} bookmakers in {regions}")
+                    for b in books:
+                        keys = {m["key"] for m in b.get("markets", [])}
+                        hit = sorted(keys & wanted)
+                        console.print(f"  {b['key']:18s} {'YES ' + ', '.join(hit) if hit else '-'}  ({len(keys)} markets)")
+                    if any({m["key"] for m in b.get("markets", [])} & wanted for b in books):
+                        odds = await api.event_odds_raw(sport, ev["id"], markets, regions)
+                        for b in odds.get("bookmakers", []):
+                            for m in b.get("markets", []):
+                                lines = sorted({(o.get("point"), o["name"], o["price"]) for o in m.get("outcomes", [])},
+                                               key=lambda x: (x[0] or 0, x[1]))
+                                sample = ", ".join(f"{n[0]} {p}@{q}" for p, n, q in lines[:8])
+                                console.print(f"  {b['key']:18s} {m['key']}: {escape(sample)}")
+                console.print(f"Credits left: {api.quota.remaining}")
+
+    asyncio.run(run())
+
+
 @agent_app.command("schedule")
 def schedule(
     run_now: Annotated[bool, typer.Option("--run-now", help="Also run once immediately")] = False,

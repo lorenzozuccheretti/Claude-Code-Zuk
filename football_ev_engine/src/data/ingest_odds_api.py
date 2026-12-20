@@ -201,6 +201,17 @@ class OddsApiClient:
         )
         return Event.model_validate(data)
 
+    async def event_markets(self, sport_key: str, event_id: str, regions: str) -> dict:
+        """``GET /v4/sports/{sport}/events/{id}/markets`` - which markets each bookmaker lists for one event."""
+        return await self._get(f"sports/{sport_key}/events/{event_id}/markets",
+                               {"regions": regions, "dateFormat": "iso"}, cost=len(regions.split(",")))
+
+    async def event_odds_raw(self, sport_key: str, event_id: str, markets: str, regions: str) -> dict:
+        """Raw ``/events/{id}/odds`` payload for any markets and regions (1 credit per market and region)."""
+        return await self._get(f"sports/{sport_key}/events/{event_id}/odds",
+                               {"regions": regions, "markets": markets, "oddsFormat": "decimal", "dateFormat": "iso"},
+                               cost=len(markets.split(",")) * len(regions.split(",")))
+
     async def scores(self, sport_key: str, days_from: int = 3) -> list[dict]:
         """``GET /v4/sports/{sport}/scores`` - results of the last ``days_from`` days (2 credits)."""
         return await self._get(f"sports/{sport_key}/scores", {"daysFrom": days_from, "dateFormat": "iso"}, cost=2)
