@@ -108,6 +108,43 @@ SCHEMA: tuple[str, ...] = (
         last_cost           INTEGER
     )
     """,
+    # Per-match team statistics from ESPN (src/data/ingest_espn.py).
+    """
+    CREATE TABLE IF NOT EXISTS espn_matches (
+        event_id      VARCHAR PRIMARY KEY,
+        league        VARCHAR NOT NULL,      -- football-data code
+        kickoff       TIMESTAMP NOT NULL,    -- UTC
+        home_team     VARCHAR NOT NULL,      -- ESPN names
+        away_team     VARCHAR NOT NULL,
+        home_goals DOUBLE, away_goals DOUBLE,
+        home_corners DOUBLE, away_corners DOUBLE,
+        home_cards DOUBLE, away_cards DOUBLE,  -- yellow + red
+        home_fouls DOUBLE, away_fouls DOUBLE,
+        home_shots DOUBLE, away_shots DOUBLE,
+        home_sot DOUBLE, away_sot DOUBLE,
+        home_poss DOUBLE, away_poss DOUBLE
+    )
+    """,
+    # Every corners/cards line the props agent priced: our probability next to
+    # Pinnacle's, graded after the match. The head-to-head that decides whether
+    # the model beats the market.
+    """
+    CREATE TABLE IF NOT EXISTS props_quotes (
+        event_id     VARCHAR NOT NULL,       -- Odds API event
+        espn_league  VARCHAR NOT NULL,
+        home_team    VARCHAR NOT NULL,       -- ESPN names
+        away_team    VARCHAR NOT NULL,
+        kickoff      TIMESTAMP NOT NULL,
+        market       VARCHAR NOT NULL,       -- corners / cards
+        point        DOUBLE NOT NULL,
+        p_model      DOUBLE NOT NULL,        -- P(over), our model
+        p_pinnacle   DOUBLE NOT NULL,        -- P(over), Pinnacle de-vigged
+        best_over    DOUBLE, best_under DOUBLE,  -- best soft prices
+        fetched_at   TIMESTAMP NOT NULL,
+        total        DOUBLE,                 -- actual count, once known
+        PRIMARY KEY (event_id, market, point)
+    )
+    """,
     # Picks the Telegram agent has dispatched. fixture_key is unique so the
     # same fixture is never sent twice, whatever the market.
     """

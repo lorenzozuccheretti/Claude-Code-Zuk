@@ -179,6 +179,17 @@ The ML benchmark (`models/ml_classifier.py`) uses rolling pre-match form
 or `--ml gbm` for scikit-learn's gradient boosting. XGBoost isn't needed. The
 benchmark is refit before each test season.
 
+## Corners and cards strategy (`STRATEGY=props`)
+
+From December 2026 the agent's default in the workflow is a statistics strategy. The goals model never beat Pinnacle, in the top divisions or the second ones, so this one prices **total corners and total cards** instead.
+
+1. **Data.** ESPN's public scoreboard (`src/data/ingest_espn.py`) gives, per match, corners, fouls, shots, shots on target, possession and the card events. One request returns a league's month, and the first run fetches back to August 2023 in about a minute. It is free and needs no key, but ESPN gives no guarantees for it.
+2. **Model** (`src/models/props.py`). Each side's count is Poisson in the two teams' recent form (exponentially weighted, half-life 8 matches): corners won and conceded, shots, possession for corners; cards, cards drawn and fouls for cards. A negative-binomial spread covers the match total. Walk-forward on 2025-27, it beat the league average by 0.5–0.8% log loss on corners and 1.1–1.4% on cards. For scale, Pinnacle's goal totals beat the league average by 0.9% pre-match and 1.4% at the close.
+3. **Credits.** The free `/events` list gives the fixtures 1–36 h away. They are ranked, at no cost, by how far the model's expected count is from the league average. Corners and cards odds (`alternate_totals_corners`, `alternate_totals_cards`) are bought only for the top `PROPS_MATCHES_PER_DAY` (3), each costing 4 credits (2 markets × the `eu` region for Pinnacle + `uk` for the books), paced to what the month has left.
+4. **Pricing.** The model is blended with Pinnacle's de-vigged line (`PROPS_MODEL_WEIGHT`, 0.5). An outcome is kept when the best price among `PROPS_SOFT_BOOKMAKERS` (no exchanges) gives EV ≥ `PROPS_MIN_EV` (3.5%) within `PROPS_MIN_ODDS`–`PROPS_MAX_ODDS` (1.30–2.50). Only half-goal lines are priced. Stakes are quarter Kelly as before.
+5. **Daily multiple.** With two or more picks from different matches, all +EV, the agent also sends them combined. The edge compounds, and so does the variance, so the Kelly stake is smaller. Stake the multiple *instead of* the singles, not on top. Betting the whole bankroll on it is never offered: one losing day would end the bankroll.
+6. **The verdict.** Every priced line is stored in `props_quotes` with our P(over) next to Pinnacle's, then graded from ESPN. The weekly report compares the log losses. Picks are labelled **TEST** (`PROPS_TEST_MODE`) until 300 graded lines show the blend predicting better than Pinnacle.
+
 ## Daily Telegram agent
 
 `python main.py agent run` does the whole day's job in one pass and posts at
