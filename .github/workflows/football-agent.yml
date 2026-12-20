@@ -31,6 +31,7 @@ on:
           - dry-run   # compute and show picks, send nothing
           - report    # send the summary + CSV history to Telegram
           - closing   # snapshot closing lines of picks kicking off soon
+          - markets   # one-off: which bookmakers quote corners/cards (~12 credits)
 
 concurrency:
   group: football-agent
@@ -67,6 +68,7 @@ jobs:
             workflow_dispatch:dry-run:*) python main.py agent run --dry-run ;;
             workflow_dispatch:report:*)  python main.py agent report --send ;;
             workflow_dispatch:closing:*) python main.py agent closing ;;
+            workflow_dispatch:markets:*) python main.py agent markets-check ;;
             workflow_dispatch:*)         python main.py agent run --force ;;
             *)                           python main.py agent run ;;
           esac
