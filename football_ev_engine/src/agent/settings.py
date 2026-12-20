@@ -42,6 +42,24 @@ class AgentSettings(Settings):
     # stake follows the bankroll; before that (or unset) it stays fixed.
     bankroll_start: date | None = None
 
+    # "goals": the Dixon-Coles 1X2 and goal totals picks. "props": corners and
+    # cards picks from ESPN statistics (src/agent/props_runner.py).
+    strategy: str = "goals"
+    props_matches_per_day: int = Field(3, ge=0)  # fixtures whose corners/cards odds are bought (4 credits each)
+    props_model_weight: float = Field(0.5, ge=0, le=1)  # model vs Pinnacle in the blended probability
+    props_min_ev: float = 0.035
+    props_min_odds: float = 1.30
+    props_max_odds: float = 2.50
+    props_regions: str = "eu,uk"  # eu has Pinnacle; uk the books that price corners and cards
+    props_soft_bookmakers: list[str] = [
+        "paddypower", "betway", "leovegas", "williamhill", "skybet", "ladbrokes_uk", "coral", "virginbet",
+        "livescorebet", "betfred_uk", "unibet_uk", "unibet_fr", "unibet_nl", "unibet_se", "sport888", "betvictor",
+        "boylesports", "grosvenor", "casumo", "betano_uk", "betsson", "nordicbet", "marathonbet",
+        "coolbet", "tipico_de", "codere_it",
+    ]
+    props_test_mode: bool = True  # label props picks as a test until the head-to-head is in
+    props_multiple: bool = True  # also send the day's picks combined when there are two or more
+
     # Reasoning: Claude writes it when a key is configured, otherwise a template does.
     anthropic_api_key: str = ""
     reasoning_model: str = "claude-opus-5"
@@ -59,6 +77,13 @@ class AgentSettings(Settings):
         h, _, m = v.partition(":")
         if not (h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
             raise ValueError("RUN_TIME must be HH:MM")
+        return v
+
+    @field_validator("strategy")
+    @classmethod
+    def _strategy(cls, v: str) -> str:
+        if v not in ("goals", "props"):
+            raise ValueError("STRATEGY must be 'goals' or 'props'")
         return v
 
     @property

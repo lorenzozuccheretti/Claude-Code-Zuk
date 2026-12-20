@@ -25,12 +25,12 @@ from datetime import datetime, timedelta, timezone
 import duckdb
 
 from src import pipeline
-from src.agent import store
+from src.agent import props_runner, store
 from src.agent.reasoning import build_facts, write_reasoning
 from src.agent.report import build_report, export_csv, format_report
 from src.agent.selector import Pick, select, to_picks
 from src.agent.settings import AgentSettings
-from src.agent.telegram import TelegramClient, format_no_picks, format_pick, format_record
+from src.agent.telegram import TelegramClient, format_multiple, format_no_picks, format_pick, format_record
 from src.config import LEAGUES, MODELLED, recent_seasons
 from src.data.database import session
 from src.data.budget import spare_credits
@@ -174,6 +174,54 @@ def _reason(con, s: AgentSettings, pick: Pick, models: dict[str, DixonColes], ll
     return write_reasoning(facts, s.anthropic_api_key, s.reasoning_model, s.reasoning_language, llm_client)
 
 
+def _goals_candidates(con, s: AgentSettings, now: datetime, local_today, report: RunReport, refresh: bool,
+                      fetch: bool, fd_client, odds_client) -> tuple[list[Pick], dict[str, DixonColes]] | None:
+    """The goals strategy's steps 1-5; None when the odds fetch failed (no picks today)."""
+    if refresh:
+        try:
+            _refresh_history(con, s, report, fd_client)
+        except Exception as exc:  # noqa: BLE001 - stored history is still usable
+            report.errors.append(f"history refresh failed: {exc}")
+    report.settled = store.settle(con, now)
+    if fetch:
+        try:
+            keys = _affordable_scores(con, s, now, local_today, report)
+            settled, report.live_results = pipeline.fetch_scores(con, s, keys, client=odds_client, now=now)
+            report.settled += settled
+        except Exception as exc:  # noqa: BLE001 - the history sources will catch up later
+            report.errors.append(f"live results unavailable: {exc}")
+
+    report.data_through = {lg: str(d) for lg, d in con.execute(
+        "SELECT league, max(match_date) FROM matches GROUP BY 1 ORDER BY 1").fetchall()}
+    for lg in LEAGUES.values():
+        if lg.source == "market":
+            continue
+        try:
+            pipeline.train(con, s, lg, ml_kind=None)
+            report.trained.append(lg.slug)
+        except ValueError as exc:
+            report.errors.append(f"train {lg.slug}: {exc}")
+
+    if s.calibrate_totals:
+        _refresh_calibration(con, s, now, report)
+
+    if fetch:
+        try:
+            window = (now + timedelta(minutes=s.min_lead_minutes), now + timedelta(hours=s.pick_horizon_hours))
+            reports, quota = pipeline.fetch_odds(con, s, list(LEAGUES.values()), client=odds_client,
+                                                 window=window)
+            report.odds_events = sum(r.events for r in reports)
+            report.credits_remaining = quota.remaining
+            report.errors += [f"odds {r.league}: {r.error}" for r in reports if r.error]
+            report.errors += [f"odds {r.league}: unmatched {', '.join(r.unmatched)}"
+                              for r in reports if r.unmatched]
+        except Exception as exc:  # noqa: BLE001
+            report.errors.append(f"odds fetch failed, no picks today: {exc}")
+            return None
+
+    return _candidates(con, s, now, report)
+
+
 def run_daily(
     settings: AgentSettings,
     now: datetime | None = None,
@@ -200,49 +248,20 @@ def run_daily(
         if not dry_run and not force and store.event_done(con, "daily_run", local_today):
             report.skipped = "today's run already completed"
             return report
-        if refresh:
-            try:
-                _refresh_history(con, s, report, fd_client)
-            except Exception as exc:  # noqa: BLE001 - stored history is still usable
-                report.errors.append(f"history refresh failed: {exc}")
-        report.settled = store.settle(con, now)
-        if fetch:
-            try:
-                keys = _affordable_scores(con, s, now, local_today, report)
-                settled, report.live_results = pipeline.fetch_scores(con, s, keys, client=odds_client, now=now)
-                report.settled += settled
-            except Exception as exc:  # noqa: BLE001 - the history sources will catch up later
-                report.errors.append(f"live results unavailable: {exc}")
-
-        report.data_through = {lg: str(d) for lg, d in con.execute(
-            "SELECT league, max(match_date) FROM matches GROUP BY 1 ORDER BY 1").fetchall()}
-        for lg in LEAGUES.values():
-            if lg.source == "market":
-                continue
-            try:
-                pipeline.train(con, s, lg, ml_kind=None)
-                report.trained.append(lg.slug)
-            except ValueError as exc:
-                report.errors.append(f"train {lg.slug}: {exc}")
-
-        if s.calibrate_totals:
-            _refresh_calibration(con, s, now, report)
-
-        if fetch:
-            try:
-                window = (now + timedelta(minutes=s.min_lead_minutes), now + timedelta(hours=s.pick_horizon_hours))
-                reports, quota = pipeline.fetch_odds(con, s, list(LEAGUES.values()), client=odds_client,
-                                                     window=window)
-                report.odds_events = sum(r.events for r in reports)
-                report.credits_remaining = quota.remaining
-                report.errors += [f"odds {r.league}: {r.error}" for r in reports if r.error]
-                report.errors += [f"odds {r.league}: unmatched {', '.join(r.unmatched)}"
-                                  for r in reports if r.unmatched]
-            except Exception as exc:  # noqa: BLE001
-                report.errors.append(f"odds fetch failed, no picks today: {exc}")
+        if s.strategy == "props":
+            if refresh:
+                try:
+                    _refresh_history(con, s, report, fd_client)  # free; still settles earlier goal picks
+                except Exception as exc:  # noqa: BLE001
+                    report.errors.append(f"history refresh failed: {exc}")
+            report.settled = store.settle(con, now)
+            candidates = props_runner.candidates(con, s, now, report, odds_client) if fetch else []
+            models: dict[str, DixonColes] = {}
+        else:
+            found = _goals_candidates(con, s, now, local_today, report, refresh, fetch, fd_client, odds_client)
+            if found is None:
                 return report
-
-        candidates, models = _candidates(con, s, now, report)
+            candidates, models = found
         risk = RiskRules.from_settings(s)
         live = [c for c in candidates if not risk.is_sandboxed(c.league)]
         paper = [c for c in candidates if risk.is_sandboxed(c.league)]
@@ -259,12 +278,13 @@ def run_daily(
                 store.record_sending(con, pick.db_row(), status="sandbox")
 
         for pick in report.picks:
-            pick.reasoning = _reason(con, s, pick, models, llm_client)
+            pick.reasoning = pick.reasoning or _reason(con, s, pick, models, llm_client)
+        test = s.strategy == "props" and s.props_test_mode
         record_line = format_record(store.track_record(con))
         bankroll = store.current_bankroll(con, s.bankroll, s.bankroll_start, s.tz)
         total = len(report.picks)
         for i, pick in enumerate(report.picks, start=1):
-            text = format_pick(pick, s.tz, i, total, bankroll)
+            text = format_pick(pick, s.tz, i, total, bankroll, test)
             if i == total:
                 text += "\n\n" + record_line
             report.messages.append(text)
@@ -279,6 +299,17 @@ def run_daily(
                 continue
             store.mark(con, pick.fixture_key, "sent", message_id)
             report.sent += 1
+
+        combo = props_runner.multiple(report.picks) if s.strategy == "props" and s.props_multiple else None
+        if combo and report.sent == len(report.picks):
+            text = format_multiple(combo.legs, combo.price, combo.probability, s.tz, bankroll, test)
+            report.messages.append(text)
+            if not dry_run:
+                try:
+                    asyncio.run(telegram.send(text))
+                    report.notices += 1
+                except Exception as exc:  # noqa: BLE001
+                    report.errors.append(f"telegram send failed: {exc}")
 
         if (not report.picks and s.notify_no_picks and sent_today == 0
                 and not store.event_done(con, "no_picks_notice", local_today)):
@@ -312,6 +343,8 @@ def send_report(con, s: AgentSettings, telegram: TelegramClient | None, now: dat
     """Send the summary message plus the CSV history. Returns True on success."""
     text = format_report(build_report(con, s.tz, days=days, now=now, bankroll=s.bankroll,
                                       bankroll_start=s.bankroll_start), title)
+    if s.strategy == "props":
+        text += "\n\n" + props_runner.format_scoreboard(props_runner.scoreboard(con, s.props_model_weight))
     if report is not None:
         report.messages.append(text)
     if dry_run:

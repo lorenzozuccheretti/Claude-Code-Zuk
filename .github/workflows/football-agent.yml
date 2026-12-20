@@ -80,6 +80,9 @@ jobs:
           COLUMNS: "160"
           # Real-money capital in euro: stakes are shown in € and, from the start
           # date on, follow the bankroll as picks settle.
+          # Corners and cards picks from ESPN statistics, labelled TEST until the
+          # weekly model-vs-Pinnacle scoreboard has a verdict ("goals" = the old bot).
+          STRATEGY: "props"
           BANKROLL: "1000"
           BANKROLL_START: "2027-01-01"
 

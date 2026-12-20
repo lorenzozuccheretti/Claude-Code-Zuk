@@ -105,12 +105,13 @@ def euro(amount: float) -> str:
 
 
 def format_pick(pick: Pick, tz: ZoneInfo, index: int | None = None, total: int | None = None,
-                bankroll: float | None = None) -> str:
+                bankroll: float | None = None, test: bool = False) -> str:
     def e(text: str) -> str:
         return html.escape(text, quote=False)
 
     kick = _local(pick.commence_time, tz)
-    header = "🔥 <b>Value Pick</b>" + (f" {index}/{total}" if index and total and total > 1 else "")
+    header = ("🧪 <b>TEST · Value Pick</b>" if test else "🔥 <b>Value Pick</b>") + (
+        f" {index}/{total}" if index and total and total > 1 else "")
     lines = [
         header,
         "",
@@ -125,6 +126,32 @@ def format_pick(pick: Pick, tz: ZoneInfo, index: int | None = None, total: int |
     ]
     if pick.reasoning:
         lines += ["", f"💡 <i>{e(pick.reasoning)}</i>"]
+    return "\n".join(lines)
+
+
+def format_multiple(legs: list[Pick], price: float, probability: float, tz: ZoneInfo,
+                    bankroll: float | None = None, test: bool = False) -> str:
+    """The day's picks as one accumulator: higher price, much higher variance, smaller stake."""
+    def e(text: str) -> str:
+        return html.escape(text, quote=False)
+
+    from src.engine.staking import stake_fraction
+    ev = probability * price - 1
+    stake = stake_fraction(probability, price)
+    lines = [("🧪 <b>TEST · Daily multiple</b>" if test else "🎲 <b>Daily multiple</b>") + f" ({len(legs)} legs)", ""]
+    for p in legs:
+        kick = _local(p.commence_time, tz)
+        lines.append(f"• {e(p.home_team)} v {e(p.away_team)} ({kick:%a %H:%M}): <b>{e(p.selection_label)}</b> "
+                     f"@ {p.price:.2f} ({e(bookmaker_name(p.bookmaker))})")
+    lines += [
+        "",
+        f"📊 Combined odds: <b>{price:.2f}</b> · probability {probability:.1%} (fair odds {1 / probability:.2f})",
+        f"📈 Expected value: <b>{ev:+.1%}</b>",
+        f"💰 Kelly stake: <b>{stake:.1%}</b> of bankroll"
+        + (f" = <b>{euro(max(stake * bankroll, 1.0))}</b>" if bankroll else ""),
+        "<i>Every leg is a value pick on its own; combined, the edge grows but so does the risk. "
+        "Stake the multiple instead of the single picks, not on top of them.</i>",
+    ]
     return "\n".join(lines)
 
 

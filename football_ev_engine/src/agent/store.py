@@ -118,7 +118,7 @@ def settle(con: duckdb.DuckDBPyConnection, now: datetime | None = None) -> int:
     # Picks graded from live scores still lack CLV until football-data has the closing prices.
     pending = con.execute(
         f"SELECT * FROM sent_picks WHERE status IN {SETTLED_STATUSES} AND (won IS NULL OR clv IS NULL) "
-        "AND commence_time < ?",
+        "AND commence_time < ? AND market IN ('h2h', 'totals')",
         [now],
     ).df()
     settled = 0
@@ -169,7 +169,7 @@ def settle_from_scores(con: duckdb.DuckDBPyConnection, scores: list[dict]) -> in
         return 0
     pending = con.execute(
         f"SELECT fixture_key, event_id, market, outcome, point, price FROM sent_picks "
-        f"WHERE status IN {SETTLED_STATUSES} AND won IS NULL AND event_id IN ({', '.join('?' for _ in by_id)})",
+        f"WHERE status IN {SETTLED_STATUSES} AND won IS NULL AND market IN ('h2h', 'totals') AND event_id IN ({', '.join('?' for _ in by_id)})",
         list(by_id),
     ).fetchall()
     settled = 0
@@ -189,7 +189,8 @@ def unsettled_sports(con: duckdb.DuckDBPyConnection, now: datetime) -> list[str]
     """Odds API sport keys with sent picks that should have finished (kick-off 2h-3 days ago)."""
     rows = con.execute(
         "SELECT DISTINCT f.sport_key FROM sent_picks p JOIN fixtures f USING (event_id) "
-        "WHERE p.status = 'sent' AND p.won IS NULL AND p.commence_time BETWEEN ? AND ?",
+        "WHERE p.status = 'sent' AND p.won IS NULL AND p.market IN ('h2h', 'totals') "
+        "AND p.commence_time BETWEEN ? AND ?",
         [now - timedelta(days=3), now - timedelta(hours=2)],
     ).fetchall()
     return [r[0] for r in rows]

@@ -57,6 +57,8 @@ class Pick:
     def selection_label(self) -> str:
         if self.market == "h2h":
             return {"home": "Home Win (1)", "draw": "Draw (X)", "away": "Away Win (2)"}[self.outcome]
+        if self.market in ("corners", "cards"):
+            return f"{self.outcome.capitalize()} {self.point:g} {self.market}"
         return f"{self.outcome.capitalize()} {self.point:g}"
 
     def db_row(self) -> dict:

@@ -72,7 +72,7 @@ def _load(con: duckdb.DuckDBPyConnection, status: str = "sent") -> pd.DataFrame:
         return df
     df["commence_time"] = pd.to_datetime(df["commence_time"])
     df["sent_at"] = pd.to_datetime(df["sent_at"])
-    df["market_label"] = df["market"].map({"h2h": "1X2", "totals": "Over/Under"}).fillna(df["market"])
+    df["market_label"] = df["market"].map({"h2h": "1X2", "totals": "Over/Under", "corners": "Corners", "cards": "Cards"}).fillna(df["market"])
     df["competition"] = df["league"].map(LEAGUE_NAMES).fillna(df["league"])
     return df
 
@@ -133,6 +133,8 @@ def build_report(con: duckdb.DuckDBPyConnection, tz: ZoneInfo, days: int = 7,
 def _pick_label(r) -> str:
     if r.market == "h2h":
         return {"home": "1", "draw": "X", "away": "2"}[r.outcome]
+    if r.market in ("corners", "cards"):
+        return f"{'O' if r.outcome == 'over' else 'U'}{r.point:g} {r.market}"
     return f"{'O' if r.outcome == 'over' else 'U'}{r.point:g}"
 
 
