@@ -17,10 +17,11 @@ on:
   schedule:
     # Target: email in the inbox around 09:00 Italian time on weekdays.
     # GitHub cron runs in UTC with no daylight saving, so three runs are
-    # scheduled and the "gate" job lets through only those that start between
-    # 08:00 and 10:59 Rome time. The first one that passes sends the digest;
-    # the others are backups for runs GitHub delays or drops, and send nothing
-    # once the day's digest is out. A run takes about 10 minutes.
+    # scheduled and the "gate" job lets through those that start between
+    # 08:00 and 21:59 Rome time. The first one that passes sends the digest;
+    # the others send nothing once the day's digest is out. GitHub can start
+    # scheduled runs hours late (18/12/2026: 6.5 hours), so a late run still
+    # sends instead of being dropped. A run takes about 10 minutes.
     #   UTC    winter (CET)        summer (CEST)
     #   06:40  07:40 skipped       08:40 main run
     #   07:40  08:40 main run      09:40 backup
@@ -59,7 +60,7 @@ jobs:
         run: |
           hour=$(TZ=Europe/Rome date +%-H)
           go=true
-          if [ "$EVENT" = schedule ] && { [ "$hour" -lt 8 ] || [ "$hour" -ge 11 ]; }; then go=false; fi
+          if [ "$EVENT" = schedule ] && { [ "$hour" -lt 8 ] || [ "$hour" -ge 22 ]; }; then go=false; fi
           echo "Rome hour $hour, event $EVENT, run: $go"
           echo "go=$go" >> "$GITHUB_OUTPUT"
 

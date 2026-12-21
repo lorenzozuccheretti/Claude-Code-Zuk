@@ -19,7 +19,7 @@ LLM analysis with a retirements register, email digest on a weekday schedule
 4. **Schedule**: GitHub runs scheduled workflows only from the default branch,
    so the workflow starts on its own once this work is merged there. GitHub cron
    is UTC only: three runs are scheduled and a gate job keeps the one that
-   starts between 08:00 and 10:59 Rome time, so daylight saving needs no edit.
+   starts between 08:00 and 21:59 Rome time (GitHub can start runs hours late), so daylight saving needs no edit.
 
 What arrives, around **09:00 Italian time** on weekdays: on **Monday** a weekly recap (new items, retirements register,
 release calendar, the week's highlights), always sent; **Tuesday to Friday** a
