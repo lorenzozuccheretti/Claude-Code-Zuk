@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import message_from_bytes
 
 import pytest
@@ -144,3 +144,62 @@ def test_empty_daily_digest_is_not_sent_but_weekly_is(cli_env):
     assert _FakeChannel.sent == []
     cli.main(["digest", "--mode", "weekly", "--channels", "email"])
     assert _FakeChannel.sent == [("email", "weekly", 0)]
+
+
+# --- robustness to late or dropped scheduled runs ---------------------------------------
+MONDAY = date(2026, 12, 21)
+
+
+def _on(monkeypatch, day):
+    monkeypatch.setattr(cli, "_today", lambda settings: day)
+
+
+def test_auto_mode_sends_weekly_on_monday_then_daily(cli_env, monkeypatch):
+    _seed(cli_env, 2)
+    _on(monkeypatch, MONDAY)
+    assert cli.main(["digest", "--channels", "email"]) == 0
+    _on(monkeypatch, MONDAY + timedelta(days=1))
+    assert cli.main(["digest", "--channels", "email"]) == 0
+    assert [s[1] for s in _FakeChannel.sent] == ["weekly"]  # Tuesday: nothing new, no daily
+
+
+def test_missed_monday_recap_is_caught_up_on_tuesday(cli_env, monkeypatch):
+    _seed(cli_env, 2)
+    _on(monkeypatch, MONDAY + timedelta(days=1))
+    cli.main(["digest", "--channels", "email"])
+    _on(monkeypatch, MONDAY + timedelta(days=2))
+    cli.main(["digest", "--channels", "email", "--force"])
+    assert [s[1] for s in _FakeChannel.sent] == ["weekly", "daily"]
+
+
+def test_recap_sent_with_the_old_artifact_format_counts(cli_env, monkeypatch):
+    run_id = cli_env.start_run()
+    cli_env.record_delivery(run_id, "email", [], f"{MONDAY.isoformat()} <msg@id>", "sent")
+    assert cli_env.weekly_sent_since("email", MONDAY)
+    cli_env.record_delivery(run_id, "email", [], f"{MONDAY.isoformat()} daily <msg@id>", "sent")
+    assert not cli_env.weekly_sent_since("markdown", MONDAY)
+
+
+def test_due_reports_until_the_day_is_handled(cli_env, monkeypatch, capsys):
+    _seed(cli_env, 0)
+    _on(monkeypatch, MONDAY + timedelta(days=1))
+    cli.main(["digest", "--mode", "daily", "--channels", "email"])  # empty: skipped, not lost
+    capsys.readouterr()
+    cli.main(["due", "--channels", "email"])
+    assert capsys.readouterr().out.strip() == "done"
+    _on(monkeypatch, MONDAY + timedelta(days=2))
+    cli.main(["due", "--channels", "email"])
+    assert capsys.readouterr().out.strip() == "due"
+    _on(monkeypatch, MONDAY + timedelta(days=5))  # Saturday
+    cli.main(["due", "--channels", "email"])
+    assert capsys.readouterr().out.strip() == "done"
+
+
+def test_late_run_does_not_resend_after_empty_daily(cli_env, monkeypatch):
+    _on(monkeypatch, MONDAY + timedelta(days=1))
+    run_id = cli_env.start_run()
+    cli_env.record_delivery(run_id, "email", [], f"{MONDAY.isoformat()} weekly <m>", "sent")
+    cli.main(["digest", "--channels", "email"])  # nothing new
+    _seed(cli_env, 2)
+    cli.main(["digest", "--channels", "email"])  # backup run the same day
+    assert _FakeChannel.sent == []

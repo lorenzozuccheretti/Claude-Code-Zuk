@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sf_radar.analysis.analyzer import Analyzer, AnalyzeReport
 from sf_radar.analysis.llm import client_from_env
 from sf_radar.config import Settings, load_registry
 from sf_radar.delivery.channels import DeliveryError, make_channel
-from sf_radar.delivery.digest import build_digest
+from sf_radar.delivery.digest import Mode, build_digest
 from sf_radar.filtering.prefilter import Prefilter
 from sf_radar.http import HttpClient
 from sf_radar.logging_setup import setup_logging
@@ -97,25 +97,55 @@ def _cmd_run(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if report.status != "failed" else 1
 
 
+def _today(settings: Settings) -> date:
+    return datetime.now(ZoneInfo(settings.timezone)).date()
+
+
+def _auto_mode(repo: Repository, channel: str, today: date) -> Mode:
+    """Weekly recap for the first digest of the week, daily otherwise.
+
+    The recap is due from Monday and stays due until it goes out, so a Monday
+    lost to a late or dropped scheduled run is caught up on the next weekday.
+    """
+    monday = today - timedelta(days=today.weekday())
+    return "daily" if repo.weekly_sent_since(channel, monday) else "weekly"
+
+
+def _channels(args: argparse.Namespace) -> list[str]:
+    return [c.strip() for c in args.channels.split(",") if c.strip()]
+
+
+def _cmd_due(args: argparse.Namespace, settings: Settings) -> int:
+    """Print "due" if a digest still has to go out today on any channel, else "done"."""
+    repo = Repository(connect(settings.db_path))
+    today = _today(settings)
+    due = today.weekday() < 5 and any(not repo.digest_handled_on(name, today.isoformat()) for name in _channels(args))
+    print("due" if due else "done")
+    return 0
+
+
 def _cmd_digest(args: argparse.Namespace, settings: Settings) -> int:
     repo = Repository(connect(settings.db_path))
-    today = datetime.now(ZoneInfo(settings.timezone)).date()
-    mode = args.mode
-    if mode == "auto":
-        if today.weekday() >= 5 and not args.force:
-            print(f"{today}: weekend, no digest")
-            return 0
-        mode = "weekly" if today.weekday() == 0 else "daily"
+    today = _today(settings)
+    if args.mode == "auto" and today.weekday() >= 5 and not args.force:
+        print(f"{today}: weekend, no digest")
+        return 0
 
     run_id = repo.latest_run_id() or repo.start_run()
     failures = 0
-    for name in [c.strip() for c in args.channels.split(",") if c.strip()]:
-        if not args.dry_run and not args.force and repo.digest_sent_on(name, today.isoformat()):
-            print(f"{name}: today's digest already sent, skipping")
+    for name in _channels(args):
+        # An empty daily digest counts as handled, so a later backup run stays quiet;
+        # an explicit weekly request is only blocked by a digest that really went out.
+        done = repo.digest_sent_on if args.mode == "weekly" else repo.digest_handled_on
+        if not args.dry_run and not args.force and done(name, today.isoformat()):
+            print(f"{name}: today's digest already handled, skipping")
             continue
+        mode: Mode = _auto_mode(repo, name, today) if args.mode == "auto" else args.mode
         digest = build_digest(repo, today, mode, channel=name, min_score=settings.min_score)
         if mode == "daily" and digest.is_empty and not args.force:
             print(f"{name}: nothing new, no daily digest")
+            if not args.dry_run:
+                repo.record_delivery(run_id, name, [], f"{today.isoformat()} daily empty", "skipped")
             continue
         if args.dry_run:
             path = make_channel("markdown", settings.output_dir).send(digest)
@@ -126,9 +156,10 @@ def _cmd_digest(args: argparse.Namespace, settings: Settings) -> int:
         except DeliveryError as exc:
             failures += 1
             log.error("%s delivery failed: %s", name, exc)
-            repo.record_delivery(run_id, name, [], f"{today.isoformat()} failed", "failed", str(exc)[:500])
+            repo.record_delivery(run_id, name, [], f"{today.isoformat()} {mode} failed", "failed", str(exc)[:500])
             continue
-        repo.record_delivery(run_id, name, [i.item_id for i in digest.items], artifact, "sent")
+        ref = artifact.split(" ", 1)[1] if artifact.startswith(today.isoformat() + " ") else artifact
+        repo.record_delivery(run_id, name, [i.item_id for i in digest.items], f"{today.isoformat()} {mode} {ref}", "sent")
         print(f"{name}: sent {mode} digest with {len(digest.items)} items ({digest.subject})")
     return 1 if failures else 0
 
@@ -190,11 +221,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("run", help="ingest, then analyse").set_defaults(func=_cmd_run)
     p = sub.add_parser("digest", help="build and deliver the digest")
     p.add_argument("--mode", choices=["auto", "daily", "weekly"], default="auto",
-                   help="auto: weekly on Monday, daily Tuesday-Friday, nothing at weekends")
+                   help="auto: weekly recap first (Monday, or the next weekday if Monday was missed), then daily; nothing at weekends")
     p.add_argument("--channels", default="markdown", help="comma separated: markdown,email,slack,teams")
     p.add_argument("--dry-run", action="store_true", help="render a preview, send and record nothing")
     p.add_argument("--force", action="store_true", help="send even if empty, at weekends, or already sent today")
     p.set_defaults(func=_cmd_digest)
+
+    p = sub.add_parser("due", help='print "due" if today\'s digest has not gone out yet, else "done"')
+    p.add_argument("--channels", default="markdown", help="comma separated: markdown,email,slack,teams")
+    p.set_defaults(func=_cmd_due)
 
     sub.add_parser("deadlines", help="retirements register, soonest first").set_defaults(func=_cmd_deadlines)
 

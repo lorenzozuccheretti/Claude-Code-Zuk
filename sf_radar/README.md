@@ -39,7 +39,7 @@ python -m sf_radar analyze           # pre-filter, then classify and summarise q
 python -m sf_radar run               # ingest + analyze
 python -m sf_radar deadlines         # retirements register, soonest first
 python -m sf_radar digest --dry-run  # render a preview in output/digests, send nothing
-python -m sf_radar digest --channels markdown,email   # auto: weekly Monday, daily Tue-Fri
+python -m sf_radar digest --channels markdown,email   # auto: weekly recap first (Monday, or later if missed), then daily
 python -m pytest                     # offline tests (fixtures, mocked network)
 ```
 

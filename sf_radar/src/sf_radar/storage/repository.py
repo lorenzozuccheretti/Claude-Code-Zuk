@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 
 from sf_radar.analysis.schemas import ItemAnalysis, RetirementInfo
@@ -399,6 +399,37 @@ class Repository:
             self.conn.execute(
                 "SELECT 1 FROM deliveries WHERE channel = ? AND item_id IS NULL AND status = 'sent' AND artifact LIKE ?",
                 (channel, f"{day_key}%"),
+            ).fetchone()
+            is not None
+        )
+
+    def digest_handled_on(self, channel: str, day_key: str) -> bool:
+        """True once today's digest was sent, or deliberately skipped because it was empty."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM deliveries WHERE channel = ? AND item_id IS NULL AND status IN ('sent', 'skipped')"
+                " AND artifact LIKE ?",
+                (channel, f"{day_key}%"),
+            ).fetchone()
+            is not None
+        )
+
+    def weekly_sent_since(self, channel: str, monday: date) -> bool:
+        """True if this week's recap went out on this channel.
+
+        Artifacts are "<day> <mode> <ref>". Older rows have no mode: one sent on
+        the Monday itself was the automatic weekly recap.
+        """
+        day = monday.isoformat()
+        return (
+            self.conn.execute(
+                """
+                SELECT 1 FROM deliveries
+                WHERE channel = ? AND item_id IS NULL AND status = 'sent' AND substr(artifact, 1, 10) >= ?
+                  AND (artifact LIKE '____-__-__ weekly %'
+                       OR (substr(artifact, 1, 10) = ? AND artifact NOT LIKE '____-__-__ daily %'))
+                """,
+                (channel, day, day),
             ).fetchone()
             is not None
         )
