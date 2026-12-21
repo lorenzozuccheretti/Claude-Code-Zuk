@@ -6,8 +6,9 @@
 #   GMAIL_APP_PASSWORD  a Google App Password (needs 2-Step Verification)
 #   MAIL_TO             recipient(s), comma separated
 #
-# Schedule: Monday = weekly recap (always sent), Tuesday-Friday = daily digest
-# only when there is something new. The SQLite history (dedup, retirements
+# Schedule: first digest of the week = weekly recap (always sent; Monday, or the
+# next weekday if Monday was missed), then daily digest only when there is
+# something new. The SQLite history (dedup, retirements
 # register) is carried between runs in the Actions cache; GitHub evicts
 # caches unused for 7 days, so a pause longer than that restarts the history.
 # Nothing generated is committed: this repository is public.
@@ -16,18 +17,25 @@ name: SF Radar digest
 on:
   schedule:
     # Target: email in the inbox around 09:00 Italian time on weekdays.
-    # GitHub cron runs in UTC with no daylight saving, so three runs are
-    # scheduled and the "gate" job lets through only those that start between
-    # 08:00 and 10:59 Rome time. The first one that passes sends the digest;
-    # the others are backups for runs GitHub delays or drops, and send nothing
-    # once the day's digest is out. A run takes about 10 minutes.
+    # GitHub cron runs in UTC with no daylight saving, and scheduled runs are
+    # often delayed by hours or dropped altogether (on 2026-12-18 they started
+    # 6-7 hours late; on Monday 2026-12-21 none started in the morning).
+    # So several runs are scheduled through the day. The "gate" job lets through
+    # any run that starts from 08:00 Rome time on, and the "digest" job exits
+    # early when today's digest has already gone out ("due" check), so the
+    # extra runs cost almost nothing. The first run that passes sends the
+    # digest. If the Monday recap is missed it is sent on the next weekday.
     #   UTC    winter (CET)        summer (CEST)
     #   06:40  07:40 skipped       08:40 main run
     #   07:40  08:40 main run      09:40 backup
     #   08:40  09:40 backup        10:40 backup
+    #   10:40  11:40 backup        12:40 backup
+    #   13:40  14:40 late backup   15:40 late backup
     - cron: "40 6 * * 1-5"
     - cron: "40 7 * * 1-5"
     - cron: "40 8 * * 1-5"
+    - cron: "40 10 * * 1-5"
+    - cron: "40 13 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -59,7 +67,7 @@ jobs:
         run: |
           hour=$(TZ=Europe/Rome date +%-H)
           go=true
-          if [ "$EVENT" = schedule ] && { [ "$hour" -lt 8 ] || [ "$hour" -ge 11 ]; }; then go=false; fi
+          if [ "$EVENT" = schedule ] && [ "$hour" -lt 8 ]; then go=false; fi
           echo "Rome hour $hour, event $EVENT, run: $go"
           echo "go=$go" >> "$GITHUB_OUTPUT"
 
@@ -97,28 +105,39 @@ jobs:
           key: sf-radar-db-${{ github.run_id }}
           restore-keys: sf-radar-db-
 
+      - name: Is a digest still due today?
+        id: due
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then state=$(python -m sf_radar due --channels email); else state=due; fi
+          echo "digest: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+
       - name: Ingest and analyse
+        if: steps.due.outputs.state == 'due'
         run: python -m sf_radar run
 
       - name: Send digest
+        if: steps.due.outputs.state == 'due'
         env:
           MODE: ${{ inputs.mode || 'auto' }}
           FORCE: ${{ inputs.force && '--force' || '' }}
         run: python -m sf_radar digest --mode "$MODE" --channels markdown,email $FORCE
 
       - name: Save history
-        if: always()
+        if: always() && steps.due.outputs.state == 'due'
         uses: actions/cache/save@v4
         with:
           path: sf_radar/data
           key: sf-radar-db-${{ github.run_id }}
 
       - name: Review the latest analyses
-        if: always()
+        if: always() && steps.due.outputs.state == 'due'
         run: python -m sf_radar review --limit 25
 
       - name: Run summary
-        if: always()
+        if: always() && steps.due.outputs.state == 'due'
         run: |
           {
             echo '### Sources'; echo '```'; python -m sf_radar sources; echo '```'
