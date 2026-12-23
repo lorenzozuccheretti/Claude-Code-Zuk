@@ -109,8 +109,12 @@ jobs:
         id: due
         env:
           EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
         run: |
-          if [ "$EVENT" = schedule ]; then state=$(python -m sf_radar due --channels email); else state=due; fi
+          # An external scheduler (cron-job.org) starts this workflow with
+          # workflow_dispatch: it must not send twice if a cron already ran.
+          # Only a manual run with force=true skips the "already sent" check.
+          if [ "$EVENT" = schedule ] || [ "$FORCE" != true ]; then state=$(python -m sf_radar due --channels email); else state=due; fi
           echo "digest: $state"
           echo "state=$state" >> "$GITHUB_OUTPUT"
 
