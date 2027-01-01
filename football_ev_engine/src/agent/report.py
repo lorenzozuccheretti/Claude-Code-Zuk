@@ -62,6 +62,7 @@ class Report:
     by_market: list[Slice] = field(default_factory=list)
     by_month: list[Slice] = field(default_factory=list)
     recent: pd.DataFrame = field(default_factory=pd.DataFrame)
+    archive: Slice | None = None  # picks of retired markets, kept out of every other figure
     sandbox: list[Slice] = field(default_factory=list)  # paper picks, per competition
     sandbox_clv: dict[str, float] = field(default_factory=dict)  # competition -> avg CLV
 
@@ -85,12 +86,18 @@ def _slice(label: str, df: pd.DataFrame) -> Slice:
 
 def build_report(con: duckdb.DuckDBPyConnection, tz: ZoneInfo, days: int = 7,
                  now: datetime | None = None, recent: int = 10, bankroll: float | None = None,
-                 bankroll_start: date | None = None) -> Report:
+                 bankroll_start: date | None = None, markets: tuple[str, ...] | None = None) -> Report:
+    """``markets`` are the ones the running strategy bets; picks on others only count in ``archive``."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     local_now = now.replace(tzinfo=timezone.utc).astimezone(tz)
     end = local_now.date()
     start = end - timedelta(days=days - 1)
     df = _load(con)
+    archive = None
+    if markets and not df.empty:
+        retired = df[~df["market"].isin(markets)]
+        archive = _slice("Archive", retired) if len(retired) else None
+        df = df[df["market"].isin(markets)]
     paper = _load(con, "sandbox")
     sandbox = [_slice(k, g) for k, g in paper.groupby("competition")] if not paper.empty else []
     sandbox_clv = ({k: float(v) for k, v in pd.to_numeric(paper["clv"], errors="coerce")
@@ -99,7 +106,7 @@ def build_report(con: duckdb.DuckDBPyConnection, tz: ZoneInfo, days: int = 7,
     if df.empty:
         empty = Slice("", 0, 0, 0, 0.0)
         return Report(now, start, end, empty, empty, 0, None, None, None, 0, None, 0.0,
-                      sandbox=sandbox, sandbox_clv=sandbox_clv)
+                      archive=archive, sandbox=sandbox, sandbox_clv=sandbox_clv)
 
     local_kick = df["commence_time"].dt.tz_localize("UTC").dt.tz_convert(tz).dt.date
     in_period = (local_kick >= start) & (local_kick <= end)
@@ -126,7 +133,7 @@ def build_report(con: duckdb.DuckDBPyConnection, tz: ZoneInfo, days: int = 7,
         by_market=[_slice(k, g) for k, g in df.groupby("market_label")],
         by_month=[_slice(k, g) for k, g in df.groupby(month)],
         recent=df.tail(recent).iloc[::-1],
-        sandbox=sandbox, sandbox_clv=sandbox_clv,
+        archive=archive, sandbox=sandbox, sandbox_clv=sandbox_clv,
     )
 
 
@@ -168,7 +175,7 @@ def _verdict(r: Report) -> str:
 def format_report(r: Report, title: str = "Weekly report") -> str:
     e = lambda t: html.escape(str(t), quote=False)  # noqa: E731
     if r.overall.picks == 0:
-        return f"📊 <b>{e(title)}</b>\n\nNo picks have been sent yet." + _sandbox_lines(r)
+        return f"📊 <b>{e(title)}</b>\n\nNo picks have been sent yet." + _archive_line(r) + _sandbox_lines(r)
     lines = [
         f"📊 <b>{e(title)}</b> · {r.period_start:%d %b} – {r.period_end:%d %b %Y}",
         "",
@@ -193,8 +200,16 @@ def format_report(r: Report, title: str = "Weekly report") -> str:
     for row in r.recent.itertuples():
         lines.append(f"{_result_icon(row.won)} {row.commence_time:%d/%m} {e(row.home_team)}–{e(row.away_team)} "
                      f"{_pick_label(row)} @ {row.price:.2f}")
-    lines += ["", f"🔎 <i>{e(_verdict(r))}</i>"]
-    return "\n".join(lines) + _sandbox_lines(r)
+    if r.clv_count or r.archive is None:  # no closing line is collected for cards
+        lines += ["", f"🔎 <i>{e(_verdict(r))}</i>"]
+    return "\n".join(lines) + _archive_line(r) + _sandbox_lines(r)
+
+
+def _archive_line(r: Report) -> str:
+    if r.archive is None:
+        return ""
+    return ("\n\n🗄 <b>Archive</b> (markets the bot no longer bets, not in the figures above): "
+            + html.escape(_line(r.archive), quote=False))
 
 
 def _sandbox_lines(r: Report) -> str:

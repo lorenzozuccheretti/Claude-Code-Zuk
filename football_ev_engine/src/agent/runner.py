@@ -280,8 +280,8 @@ def run_daily(
         for pick in report.picks:
             pick.reasoning = pick.reasoning or _reason(con, s, pick, models, llm_client)
         test = s.strategy == "props" and s.props_test_mode
-        record_line = format_record(store.track_record(con))
-        bankroll = store.current_bankroll(con, s.bankroll, s.bankroll_start, s.tz)
+        record_line = format_record(store.track_record(con, s.record_markets))
+        bankroll = store.current_bankroll(con, s.bankroll, s.bankroll_start, s.tz, s.record_markets)
         total = len(report.picks)
         for i, pick in enumerate(report.picks, start=1):
             text = format_pick(pick, s.tz, i, total, bankroll, test)
@@ -342,7 +342,7 @@ def send_report(con, s: AgentSettings, telegram: TelegramClient | None, now: dat
                 title: str = "Weekly report") -> bool:
     """Send the summary message plus the CSV history. Returns True on success."""
     text = format_report(build_report(con, s.tz, days=days, now=now, bankroll=s.bankroll,
-                                      bankroll_start=s.bankroll_start), title)
+                                      bankroll_start=s.bankroll_start, markets=s.record_markets), title)
     if s.strategy == "props":
         text += "\n\n" + props_runner.format_scoreboard(props_runner.scoreboard(con, s.props_model_weight))
     if report is not None:

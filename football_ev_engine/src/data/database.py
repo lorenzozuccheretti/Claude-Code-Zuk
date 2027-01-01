@@ -118,14 +118,15 @@ SCHEMA: tuple[str, ...] = (
         away_team     VARCHAR NOT NULL,
         home_goals DOUBLE, away_goals DOUBLE,
         home_corners DOUBLE, away_corners DOUBLE,
-        home_cards DOUBLE, away_cards DOUBLE,  -- yellow + red
+        home_cards DOUBLE, away_cards DOUBLE,  -- yellow + red, players only
+        staff_cards DOUBLE,                    -- cards to coaches and staff, not counted; NULL = old count
         home_fouls DOUBLE, away_fouls DOUBLE,
         home_shots DOUBLE, away_shots DOUBLE,
         home_sot DOUBLE, away_sot DOUBLE,
         home_poss DOUBLE, away_poss DOUBLE
     )
     """,
-    # Every corners/cards line the props agent priced: our probability next to
+    # Every cards line the props agent priced (corners too, until January 2027): our probability next to
     # Pinnacle's, graded after the match. The head-to-head that decides whether
     # the model beats the market.
     """
@@ -142,6 +143,7 @@ SCHEMA: tuple[str, ...] = (
         best_over    DOUBLE, best_under DOUBLE,  -- best soft prices
         fetched_at   TIMESTAMP NOT NULL,
         total        DOUBLE,                 -- actual count, once known
+        version      VARCHAR,                -- props.VERSION that priced it; NULL = before cards-2
         PRIMARY KEY (event_id, market, point)
     )
     """,
@@ -240,6 +242,8 @@ MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE matches ADD COLUMN IF NOT EXISTS provisional BOOLEAN DEFAULT false",
     *(f"ALTER TABLE matches ADD COLUMN IF NOT EXISTS {c} DOUBLE"
       for c in ("avgch", "avgcd", "avgca", "avgc_over25", "avgc_under25")),
+    "ALTER TABLE espn_matches ADD COLUMN IF NOT EXISTS staff_cards DOUBLE",
+    "ALTER TABLE props_quotes ADD COLUMN IF NOT EXISTS version VARCHAR",
     "ALTER TABLE sent_picks ADD COLUMN IF NOT EXISTS closing_price DOUBLE",
     "ALTER TABLE sent_picks ADD COLUMN IF NOT EXISTS closing_prob DOUBLE",
     "ALTER TABLE sent_picks ADD COLUMN IF NOT EXISTS closing_source VARCHAR",

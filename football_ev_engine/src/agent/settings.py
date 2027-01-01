@@ -42,15 +42,15 @@ class AgentSettings(Settings):
     # stake follows the bankroll; before that (or unset) it stays fixed.
     bankroll_start: date | None = None
 
-    # "goals": the Dixon-Coles 1X2 and goal totals picks. "props": corners and
+    # "goals": the Dixon-Coles 1X2 and goal totals picks. "props": total
     # cards picks from ESPN statistics (src/agent/props_runner.py).
     strategy: str = "goals"
-    props_matches_per_day: int = Field(3, ge=0)  # fixtures whose corners/cards odds are bought (4 credits each)
+    props_matches_per_day: int = Field(6, ge=0)  # fixtures whose cards odds are bought (2 credits each)
     props_model_weight: float = Field(0.5, ge=0, le=1)  # model vs Pinnacle in the blended probability
-    props_min_ev: float = 0.035
+    props_min_ev: float = 0.05
     props_min_odds: float = 1.30
     props_max_odds: float = 2.50
-    props_regions: str = "eu,uk"  # eu has Pinnacle; uk the books that price corners and cards
+    props_regions: str = "eu,uk"  # eu has Pinnacle; uk most of the books that price cards
     props_soft_bookmakers: list[str] = [
         "paddypower", "betway", "leovegas", "williamhill", "skybet", "ladbrokes_uk", "coral", "virginbet",
         "livescorebet", "betfred_uk", "unibet_uk", "unibet_fr", "unibet_nl", "unibet_se", "sport888", "betvictor",
@@ -85,6 +85,11 @@ class AgentSettings(Settings):
         if v not in ("goals", "props"):
             raise ValueError("STRATEGY must be 'goals' or 'props'")
         return v
+
+    @property
+    def record_markets(self) -> tuple[str, ...]:
+        """Markets the running strategy is judged on; picks of retired ones are archived."""
+        return ("cards",) if self.strategy == "props" else ("h2h", "totals")
 
     @property
     def tz(self) -> ZoneInfo:
