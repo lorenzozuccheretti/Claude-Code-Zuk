@@ -8,12 +8,20 @@ league's card rate:
   draws, and the possession difference;
 * match balance, from Elo ratings built on the same results: an even match
   sees more cards than a mismatch, and the weaker side gets more of them;
-* playing at home.
+* playing at home;
+* the referee, where known (Serie A): their cards against what the model
+  expected from the teams they were given, shrunk to the average.
 
 One model is fitted on all leagues together. The match total is the sum of
 the two sides with a negative-binomial spread from the training residuals.
 
-Walk-forward on July 2025 - December 2026 (2,405 matches the choices were
+In Serie A, counting cards as bookmakers do, the referee took the gain over
+the average on 422 matches since July 2025 from 5.6% to 8.6% (paired z = 4.7;
+5.6% to 6.5%, z = 1.9, on 2023-25, where the shrinkage was chosen). Player
+card rates, actual or likely line-ups, derbies and the stage of the season
+added nothing reliable on top.
+
+The figures below are for all leagues without the referee. Walk-forward on July 2025 - December 2026 (2,405 matches the choices were
 not made on), log loss over lines 2.5-5.5 beat the league average by 2.9%.
 Without match balance it was 1.7% and the difference is significant
 (paired z = 4). Most of the gain is in the 30% of matches the model puts
@@ -30,7 +38,7 @@ import pandas as pd
 import statsmodels.api as sm
 from scipy.stats import nbinom
 
-VERSION = "cards-2"  # stored with every priced line; change it when predictions change
+VERSION = "cards-3"  # stored with every priced line; change it when predictions change
 HALF_LIFE = 15  # matches
 LEAGUE_HALF_LIFE = 400  # team-matches
 MIN_MATCHES = 8  # of form before a team is priced
@@ -38,6 +46,7 @@ MIN_TRAIN = 200
 TRAIN_DAYS = 900
 DECAY = 0.002  # per day, for the training weights
 ELO_HOME = 60
+REFEREE_PRIOR = 120.0  # expected cards added to each referee's record at the average (~28 matches)
 _STATS = ("cards", "drawn", "fouls", "fouls_drawn", "poss")
 
 
@@ -105,26 +114,27 @@ class CardsModel:
     form: dict[str, dict[str, float]] = field(default_factory=dict)  # team -> relative form
     elo: dict[str, float] = field(default_factory=dict)
     league_rate: dict[str, float] = field(default_factory=dict)  # league -> cards per side
+    referees: dict[str, float] = field(default_factory=dict)  # referee -> actual / expected cards, shrunk to 1
     samples: int = 0
 
     def can_price(self, league: str, home: str, away: str) -> bool:
         return league in self.league_rate and home in self.form and away in self.form
 
-    def mean(self, league: str, home: str, away: str) -> float:
+    def mean(self, league: str, home: str, away: str, referee: str | None = None) -> float:
         h, a = self.form[home], self.form[away]
         balance = 2 * _expectancy(self.elo.get(home, 1500.0), self.elo.get(away, 1500.0)) - 1
         x = np.vstack([_design(h, a, 1, balance), _design(a, h, 0, balance)])
-        return float(np.exp(x @ self.params).sum() * self.league_rate[league])
+        return float(np.exp(x @ self.params).sum() * self.league_rate[league]) * self.referees.get(referee, 1.0)
 
     def league_mean(self, league: str) -> float:
         return 2 * self.league_rate[league]
 
-    def p_over(self, league: str, home: str, away: str, line: float) -> float:
-        return nb_over(self.mean(league, home, away), self.disp, line)
+    def p_over(self, league: str, home: str, away: str, line: float, referee: str | None = None) -> float:
+        return nb_over(self.mean(league, home, away, referee), self.disp, line)
 
 
 def fit(matches: pd.DataFrame, as_of: pd.Timestamp) -> CardsModel:
-    """Fit on every league's ESPN rows before ``as_of``."""
+    """Fit on every league's ESPN rows before ``as_of``; a ``referee`` column is used when present."""
     hist = matches[matches["kickoff"] < as_of].dropna(
         subset=[f"{s}_{c}" for s in ("home", "away") for c in ("cards", "fouls", "poss")])
     hist = hist.sort_values(["kickoff", "event_id"]).reset_index(drop=True)
@@ -170,4 +180,14 @@ def fit(matches: pd.DataFrame, as_of: pd.Timestamp) -> CardsModel:
             lg = g["league"].iloc[-1]
             current[team] = {c: float(_relative(c, g[c].ewm(halflife=HALF_LIFE).mean().iloc[-1], league_now[c][lg]))
                              for c in _STATS}
-    return CardsModel(params, disp, current, elo, {k: float(v) for k, v in league_now["cards"].items()}, n)
+    return CardsModel(params, disp, current, elo, {k: float(v) for k, v in league_now["cards"].items()},
+                      _referees(hist, keep, total, total_mu), n)
+
+
+def _referees(hist: pd.DataFrame, keep: np.ndarray, total: np.ndarray, expected: np.ndarray) -> dict[str, float]:
+    """Each referee's cards against what the model expected from the teams they were given."""
+    if "referee" not in hist:
+        return {}
+    sums = (pd.DataFrame({"referee": hist.loc[keep, "referee"].to_numpy(), "total": total, "expected": expected})
+            .dropna(subset=["referee"]).groupby("referee").sum())
+    return ((sums["total"] + REFEREE_PRIOR) / (sums["expected"] + REFEREE_PRIOR)).to_dict()

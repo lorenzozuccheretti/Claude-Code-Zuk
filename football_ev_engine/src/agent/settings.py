@@ -45,7 +45,8 @@ class AgentSettings(Settings):
     # "goals": the Dixon-Coles 1X2 and goal totals picks. "props": total
     # cards picks from ESPN statistics (src/agent/props_runner.py).
     strategy: str = "goals"
-    props_matches_per_day: int = Field(6, ge=0)  # fixtures whose cards odds are bought (2 credits each)
+    props_matches_per_day: int = Field(10, ge=0)  # fixtures whose cards odds are bought (2 credits each)
+    props_leagues: list[str] = ["I1"]  # leagues bet on (football-data codes); the model learns from all five
     props_model_weight: float = Field(0.5, ge=0, le=1)  # model vs Pinnacle in the blended probability
     props_min_ev: float = 0.05
     props_min_odds: float = 1.30

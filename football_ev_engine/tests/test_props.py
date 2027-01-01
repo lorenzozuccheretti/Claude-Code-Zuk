@@ -12,7 +12,7 @@ from src.agent import props_runner, store
 from src.agent.report import build_report, format_report
 from src.agent.runner import run_daily
 from src.agent.settings import AgentSettings
-from src.data import ingest_espn
+from src.data import ingest_espn, referees
 from src.data.database import connect, init_schema, upsert_df
 from src.models import props
 
@@ -33,7 +33,7 @@ def espn_history(seed=1, end=NOW) -> pd.DataFrame:
         order = rng.permutation(TEAMS)
         for h, a in zip(order[::2], order[1::2]):
             rows.append({"event_id": f"x{i}", "league": "I1", "kickoff": day, "home_team": h, "away_team": a,
-                         "home_goals": float(rng.poisson(1.5)), "away_goals": float(rng.poisson(1.2)), "staff_cards": 0.0,
+                         "home_goals": float(rng.poisson(1.5)), "away_goals": float(rng.poisson(1.2)), "staff_cards": 0.0, "count_rule": ingest_espn.COUNT_RULE,
                          "home_corners": float(rng.poisson(corner_rate[h] * 1.1)), "away_corners": float(rng.poisson(corner_rate[a])),
                          "home_cards": float(rng.poisson(card_rate[h])), "away_cards": float(rng.poisson(card_rate[a] * 1.1)),
                          "home_fouls": float(rng.poisson(11 + 2 * card_rate[h])), "away_fouls": float(rng.poisson(11 + 2 * card_rate[a])),
@@ -54,6 +54,7 @@ def test_parse_scoreboard_reads_stats_and_cards():
         "competitors": [team("10", "Lazio", "home", "0", "2"), team("20", "AS Roma", "away", "1", "13")],
         "details": [{"team": {"id": "10"}, "yellowCard": True, "athletesInvolved": [{"id": "1"}]},
                     {"team": {"id": "20"}, "yellowCard": True, "athletesInvolved": [{"id": "2"}]},
+                    {"team": {"id": "20"}, "yellowCard": True, "athletesInvolved": [{"id": "2"}]},  # second yellow: ignored
                     {"team": {"id": "20"}, "redCard": True, "athletesInvolved": [{"id": "2"}]},
                     {"team": {"id": "10"}, "redCard": True},  # a coach: no player, not counted
                     {"team": {"id": "20"}, "scoringPlay": True}]}]}
@@ -62,7 +63,7 @@ def test_parse_scoreboard_reads_stats_and_cards():
     assert len(df) == 1
     r = df.iloc[0]
     assert (r.home_team, r.away_team, r.home_corners, r.away_corners) == ("Lazio", "AS Roma", 2, 13)
-    assert (r.home_cards, r.away_cards, r.home_fouls, r.home_poss) == (1, 2, 12, 55.5)
+    assert (r.home_cards, r.away_cards, r.home_fouls, r.home_poss) == (1, 3, 12, 55.5)  # yellow 1 + red 2
     assert r.staff_cards == 1
     assert r.kickoff == pd.Timestamp("2026-12-13 19:45")
 
@@ -72,7 +73,7 @@ def test_missing_months_refetches_only_gaps_and_the_last_two(con):
     months = ingest_espn.missing_months(con, "I1", date(2026, 12, 20))
     assert months[0] == "202308" and "202606" not in months and months[-2:] == ["202611", "202612"]
     assert "202509" not in months  # already have it
-    con.execute("UPDATE espn_matches SET staff_cards = NULL WHERE event_id = (SELECT min(event_id) FROM espn_matches)")
+    con.execute("UPDATE espn_matches SET count_rule = NULL WHERE event_id = (SELECT min(event_id) FROM espn_matches)")
     assert "202509" in ingest_espn.missing_months(con, "I1", date(2026, 12, 20))  # holds an old-count row
 
 
@@ -89,6 +90,18 @@ def test_model_learns_team_rates_and_match_balance():
     assert not m.can_price("I1", "Inter", "Nowhere") and not m.can_price("E0", "Inter", "Lazio")
     with pytest.raises(ValueError):
         props.fit(hist.head(50), pd.Timestamp(NOW))
+
+
+def test_referee_scales_the_expected_cards():
+    hist = espn_history()
+    hist["referee"] = np.where(np.arange(len(hist)) % 2, "Strict", "Lenient")
+    strict = hist["referee"] == "Strict"
+    hist.loc[strict, ["home_cards", "away_cards"]] += 1
+    m = props.fit(hist, pd.Timestamp(NOW))
+    assert m.referees["Strict"] > 1.1 > 0.9 > m.referees["Lenient"]
+    plain = m.mean("I1", "Inter", "Lazio")
+    assert m.mean("I1", "Inter", "Lazio", "Strict") == pytest.approx(plain * m.referees["Strict"])
+    assert m.mean("I1", "Inter", "Lazio", "Never seen") == plain
 
 
 def test_fit_ignores_matches_from_as_of_on():
@@ -161,6 +174,11 @@ def odds_event(kick):
             "away_team": "AC Milan", "bookmakers": [book("pinnacle", 1.95, 1.90), book("paddypower", 2.45, 1.60)]}
 
 
+REFEREE_POST = ("<h3>Inter &#8211; Milan: arbitra Maresca</h3><p>Domenica 20/12 · ore 19:41</p>"
+                "<ul><li><strong>Arbitro:</strong> MARESCA (Napoli)</li><li><strong>VAR:</strong> ABISSO (Palermo)</li></ul>"
+                "<h3>Le altre</h3><p>nessuna partita</p>")
+
+
 def add_old_picks(con):
     """A lost goals pick and an open corners pick from the retired strategies."""
     for key, market, home in (("g", "totals", "Torino"), ("c", "corners", "Genoa")):
@@ -173,7 +191,8 @@ def add_old_picks(con):
 
 
 @respx.mock
-def test_cards_run_prices_sends_and_settles(props_settings):
+def test_cards_run_prices_sends_and_settles(props_settings, monkeypatch):
+    monkeypatch.setattr(ingest_espn, "HISTORY_START", date(2026, 11, 1))  # no long backfill to mock
     con = connect(props_settings.db_file)
     add_old_picks(con)
     upsert_df(con, "espn_matches", pd.DataFrame([{
@@ -181,6 +200,7 @@ def test_cards_run_prices_sends_and_settles(props_settings):
         "home_corners": 6.0, "away_corners": 4.0}]))
     con.close()
     respx.get(url__regex=r"https://site\.api\.espn\.com/.*").mock(return_value=httpx.Response(200, json={"events": []}))
+    posts = respx.get(referees.FEED).mock(return_value=httpx.Response(200, json=[]))
     kick = (NOW + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     respx.get(url__regex=rf"{API}/sports/[a-z_]+/events$").mock(return_value=httpx.Response(200, json=[], headers=QUOTA))
     respx.get(f"{API}/sports/soccer_italy_serie_a/events").mock(return_value=httpx.Response(200, headers=QUOTA, json=[
@@ -190,14 +210,22 @@ def test_cards_run_prices_sends_and_settles(props_settings):
     tg = respx.post("https://api.telegram.org/botT/sendMessage").mock(
         return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 7}}))
 
+    # No referee appointed yet: nothing is bought, and the run says why.
+    waiting = run_daily(props_settings, now=NOW - timedelta(hours=1), refresh=False, dry_run=True)
+    assert waiting.settled == 1  # the old corners pick still settles
+    assert odds.call_count == 0 and any("referee not known" in e for e in waiting.errors)
+
+    posts.mock(return_value=httpx.Response(200, json=[{
+        "id": 1, "date": "2026-12-17T11:00:00", "title": {"rendered": "Designazioni Serie A &#8211; 16ª giornata"},
+        "content": {"rendered": REFEREE_POST}}]))
     r = run_daily(props_settings, now=NOW, refresh=False)
     params = odds.calls[0].request.url.params
     assert odds.call_count == 1 and (params["regions"], params["markets"]) == ("eu,uk", "alternate_totals_cards")
-    assert r.scanned == 1 and r.odds_events == 1 and r.settled == 1  # the old corners pick still settles
+    assert r.scanned == 1 and r.odds_events == 1
     (p,) = r.picks
     assert (p.market, p.outcome, p.point, p.bookmaker, p.price) == ("cards", "over", 3.5, "paddypower", 2.45)
     assert p.home_team == "Inter" and p.selection_label == "Over 3.5 cards" and p.ev >= 0.05
-    assert "TEST · Value Pick" in r.messages[0] and "Pinnacle" in p.reasoning and tg.call_count == 1
+    assert "TEST · Value Pick" in r.messages[0] and "Pinnacle" in p.reasoning and "Referee Fabio Maresca" in p.reasoning and tg.call_count == 1
     assert "0 picks sent" in r.messages[0]  # old goals and corners picks are not in this record
     con = connect(props_settings.db_file)
     assert con.execute("SELECT market, point, version FROM props_quotes").fetchall() == [("cards", 3.5, props.VERSION)]
@@ -209,7 +237,7 @@ def test_cards_run_prices_sends_and_settles(props_settings):
     # Result in: the pick and its line are graded, and a later ESPN correction is followed.
     con = connect(props_settings.db_file)
     result = {"event_id": "real", "league": "I1", "kickoff": NOW + timedelta(hours=10), "home_team": "Inter",
-              "away_team": "AC Milan", "home_cards": 1.0, "away_cards": 3.0, "staff_cards": 0.0}
+              "away_team": "AC Milan", "home_cards": 1.0, "away_cards": 3.0, "count_rule": ingest_espn.COUNT_RULE}
     upsert_df(con, "espn_matches", pd.DataFrame([result]))
     assert props_runner.settle(con) == 1
     grade = "SELECT won, profit_units FROM sent_picks WHERE market = 'cards'"

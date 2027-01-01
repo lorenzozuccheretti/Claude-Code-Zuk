@@ -118,12 +118,24 @@ SCHEMA: tuple[str, ...] = (
         away_team     VARCHAR NOT NULL,
         home_goals DOUBLE, away_goals DOUBLE,
         home_corners DOUBLE, away_corners DOUBLE,
-        home_cards DOUBLE, away_cards DOUBLE,  -- yellow + red, players only
-        staff_cards DOUBLE,                    -- cards to coaches and staff, not counted; NULL = old count
+        home_cards DOUBLE, away_cards DOUBLE,  -- yellow 1, red 2, max 3 a player
+        staff_cards DOUBLE,                    -- cards to coaches and staff, not counted
+        count_rule INTEGER,                    -- ingest_espn.COUNT_RULE; older rows are fetched again
         home_fouls DOUBLE, away_fouls DOUBLE,
         home_shots DOUBLE, away_shots DOUBLE,
         home_sot DOUBLE, away_sot DOUBLE,
         home_poss DOUBLE, away_poss DOUBLE
+    )
+    """,
+    # Appointed referees (src/data/referees.py).
+    """
+    CREATE TABLE IF NOT EXISTS match_referees (
+        league      VARCHAR NOT NULL,
+        home_team   VARCHAR NOT NULL,        -- ESPN names
+        away_team   VARCHAR NOT NULL,
+        match_date  DATE NOT NULL,
+        referee     VARCHAR NOT NULL,
+        PRIMARY KEY (league, home_team, away_team, match_date)
     )
     """,
     # Every cards line the props agent priced (corners too, until January 2027): our probability next to
@@ -243,6 +255,7 @@ MIGRATIONS: tuple[str, ...] = (
     *(f"ALTER TABLE matches ADD COLUMN IF NOT EXISTS {c} DOUBLE"
       for c in ("avgch", "avgcd", "avgca", "avgc_over25", "avgc_under25")),
     "ALTER TABLE espn_matches ADD COLUMN IF NOT EXISTS staff_cards DOUBLE",
+    "ALTER TABLE espn_matches ADD COLUMN IF NOT EXISTS count_rule INTEGER",
     "ALTER TABLE props_quotes ADD COLUMN IF NOT EXISTS version VARCHAR",
     "ALTER TABLE sent_picks ADD COLUMN IF NOT EXISTS closing_price DOUBLE",
     "ALTER TABLE sent_picks ADD COLUMN IF NOT EXISTS closing_prob DOUBLE",
