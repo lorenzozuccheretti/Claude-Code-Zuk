@@ -1,4 +1,4 @@
-"""Corners and cards strategy: ESPN ingest, model, pricing, picks, settlement, head-to-head."""
+"""Total cards strategy: ESPN ingest, model, pricing, picks, settlement, head-to-head."""
 
 from datetime import date, datetime, timedelta
 
@@ -9,6 +9,7 @@ import pytest
 import respx
 
 from src.agent import props_runner, store
+from src.agent.report import build_report, format_report
 from src.agent.runner import run_daily
 from src.agent.settings import AgentSettings
 from src.data import ingest_espn
@@ -32,7 +33,7 @@ def espn_history(seed=1, end=NOW) -> pd.DataFrame:
         order = rng.permutation(TEAMS)
         for h, a in zip(order[::2], order[1::2]):
             rows.append({"event_id": f"x{i}", "league": "I1", "kickoff": day, "home_team": h, "away_team": a,
-                         "home_goals": 1.0, "away_goals": 1.0,
+                         "home_goals": float(rng.poisson(1.5)), "away_goals": float(rng.poisson(1.2)), "staff_cards": 0.0,
                          "home_corners": float(rng.poisson(corner_rate[h] * 1.1)), "away_corners": float(rng.poisson(corner_rate[a])),
                          "home_cards": float(rng.poisson(card_rate[h])), "away_cards": float(rng.poisson(card_rate[a] * 1.1)),
                          "home_fouls": float(rng.poisson(11 + 2 * card_rate[h])), "away_fouls": float(rng.poisson(11 + 2 * card_rate[a])),
@@ -51,14 +52,18 @@ def test_parse_scoreboard_reads_stats_and_cards():
     done = {"id": "1", "date": "2026-12-13T19:45Z", "competitions": [{
         "status": {"type": {"completed": True}},
         "competitors": [team("10", "Lazio", "home", "0", "2"), team("20", "AS Roma", "away", "1", "13")],
-        "details": [{"team": {"id": "10"}, "yellowCard": True}, {"team": {"id": "20"}, "yellowCard": True},
-                    {"team": {"id": "20"}, "redCard": True}, {"team": {"id": "20"}, "scoringPlay": True}]}]}
+        "details": [{"team": {"id": "10"}, "yellowCard": True, "athletesInvolved": [{"id": "1"}]},
+                    {"team": {"id": "20"}, "yellowCard": True, "athletesInvolved": [{"id": "2"}]},
+                    {"team": {"id": "20"}, "redCard": True, "athletesInvolved": [{"id": "2"}]},
+                    {"team": {"id": "10"}, "redCard": True},  # a coach: no player, not counted
+                    {"team": {"id": "20"}, "scoringPlay": True}]}]}
     live = {"id": "2", "date": "2026-12-14T19:45Z", "competitions": [{"status": {"type": {"completed": False}}, "competitors": []}]}
     df = ingest_espn.parse_scoreboard({"events": [done, live]}, "I1")
     assert len(df) == 1
     r = df.iloc[0]
     assert (r.home_team, r.away_team, r.home_corners, r.away_corners) == ("Lazio", "AS Roma", 2, 13)
     assert (r.home_cards, r.away_cards, r.home_fouls, r.home_poss) == (1, 2, 12, 55.5)
+    assert r.staff_cards == 1
     assert r.kickoff == pd.Timestamp("2026-12-13 19:45")
 
 
@@ -67,33 +72,54 @@ def test_missing_months_refetches_only_gaps_and_the_last_two(con):
     months = ingest_espn.missing_months(con, "I1", date(2026, 12, 20))
     assert months[0] == "202308" and "202606" not in months and months[-2:] == ["202611", "202612"]
     assert "202509" not in months  # already have it
+    con.execute("UPDATE espn_matches SET staff_cards = NULL WHERE event_id = (SELECT min(event_id) FROM espn_matches)")
+    assert "202509" in ingest_espn.missing_months(con, "I1", date(2026, 12, 20))  # holds an old-count row
 
 
-def test_model_learns_team_rates():
+def test_model_learns_team_rates_and_match_balance():
     hist = espn_history()
-    m = props.fit(hist, "corners", pd.Timestamp(NOW))
-    by_rate = hist.groupby("home_team")["home_corners"].mean().sort_values()
-    low, high = by_rate.index[0], by_rate.index[-1]
-    assert m.mean(high, low) > m.mean(low, high)
-    assert 0 < m.p_over(high, low, 11.5) < m.p_over(high, low, 8.5) < 1
+    m = props.fit(hist, pd.Timestamp(NOW))
+    rates = pd.concat([hist.groupby("home_team")["home_cards"].mean(), hist.groupby("away_team")["away_cards"].mean()],
+                      axis=1).sum(axis=1).sort_values()
+    low, high = rates.index[:2], rates.index[-2:]
+    assert m.mean("I1", *high) > m.mean("I1", *low)
+    assert 0 < m.p_over("I1", *high, 5.5) < m.p_over("I1", *high, 3.5) < 1
+    total = (hist["home_cards"] + hist["away_cards"]).mean()
+    assert m.league_mean("I1") == pytest.approx(total, rel=0.05)
+    assert not m.can_price("I1", "Inter", "Nowhere") and not m.can_price("E0", "Inter", "Lazio")
     with pytest.raises(ValueError):
-        props.fit(hist.head(50), "cards", pd.Timestamp(NOW))
+        props.fit(hist.head(50), pd.Timestamp(NOW))
+
+
+def test_fit_ignores_matches_from_as_of_on():
+    hist = espn_history()
+    cut = pd.Timestamp(NOW) - pd.Timedelta(days=60)
+    full, trimmed = props.fit(hist, cut), props.fit(hist[hist["kickoff"] < cut], cut)
+    assert np.allclose(full.params, trimmed.params) and full.form == trimmed.form and full.elo == trimmed.elo
+
+
+def test_elo_balance_is_pre_match():
+    hist = pd.DataFrame({"home_team": ["A", "A"], "away_team": ["B", "B"], "home_goals": [3.0, 0.0], "away_goals": [0.0, 1.0]})
+    balance, final = props.elo_ratings(hist)
+    assert 0 < balance[0] < balance[1]  # the first win counts only from the second match on
+    assert final["A"] + final["B"] == pytest.approx(3000)
 
 
 def test_lines_keep_pinnacle_and_listed_soft_books_on_half_lines():
     event = {"bookmakers": [
-        {"key": "pinnacle", "markets": [{"key": "alternate_totals_corners", "outcomes": [
-            {"name": "Over", "price": 2.0, "point": 9.5}, {"name": "Under", "price": 1.85, "point": 9.5},
-            {"name": "Over", "price": 1.8, "point": 9.0}]}]},
+        {"key": "pinnacle", "markets": [{"key": "alternate_totals_cards", "outcomes": [
+            {"name": "Over", "price": 2.0, "point": 3.5}, {"name": "Under", "price": 1.85, "point": 3.5},
+            {"name": "Over", "price": 1.8, "point": 3.0}]}]},
         {"key": "paddypower", "markets": [{"key": "alternate_totals_corners", "outcomes": [
-            {"name": "Over", "price": 2.1, "point": 9.5}]}]},
-        {"key": "betfair_ex_uk", "markets": [{"key": "alternate_totals_corners", "outcomes": [
-            {"name": "Over", "price": 2.5, "point": 9.5}]}]},
-        {"key": "onexbet", "markets": [{"key": "alternate_totals_corners", "outcomes": [
-            {"name": "Over", "price": 2.6, "point": 9.5}]}]}]}
+            {"name": "Over", "price": 2.9, "point": 9.5}]}, {"key": "alternate_totals_cards", "outcomes": [
+            {"name": "Over", "price": 2.1, "point": 3.5}]}]},
+        {"key": "betfair_ex_uk", "markets": [{"key": "alternate_totals_cards", "outcomes": [
+            {"name": "Over", "price": 2.5, "point": 3.5}]}]},
+        {"key": "onexbet", "markets": [{"key": "alternate_totals_cards", "outcomes": [
+            {"name": "Over", "price": 2.6, "point": 3.5}]}]}]}
     lines = props_runner._lines(event, {"paddypower"})
-    assert set(lines) == {("corners", 9.5)}
-    assert lines[("corners", 9.5)] == {"pin": {"over": 2.0, "under": 1.85}, "soft": {"over": (2.1, "paddypower")}}
+    assert set(lines) == {3.5}
+    assert lines[3.5] == {"pin": {"over": 2.0, "under": 1.85}, "soft": {"over": (2.1, "paddypower")}}
 
 
 def test_budget_paces_fixtures_through_the_month(con):
@@ -101,7 +127,7 @@ def test_budget_paces_fixtures_through_the_month(con):
     today = datetime.now().date()
     import calendar
     left = calendar.monthrange(today.year, today.month)[1] - today.day + 1
-    assert props_runner.matches_affordable(con, today, 3, 20) == min(3, int((100 - 20) / left // 4))
+    assert props_runner.matches_affordable(con, today, 3, 20) == min(3, int((100 - 20) / left // props_runner.CREDITS_PER_MATCH))
     assert props_runner.matches_affordable(con, today, 0, 20) == 0
 
 
@@ -128,19 +154,32 @@ def props_settings(tmp_path):
 
 
 def odds_event(kick):
-    def book(key, over, under, cards_over, cards_under):
-        return {"key": key, "markets": [
-            {"key": "alternate_totals_corners", "outcomes": [{"name": "Over", "price": over, "point": 9.5},
-                                                             {"name": "Under", "price": under, "point": 9.5}]},
-            {"key": "alternate_totals_cards", "outcomes": [{"name": "Over", "price": cards_over, "point": 3.5},
-                                                           {"name": "Under", "price": cards_under, "point": 3.5}]}]}
+    def book(key, over, under):
+        return {"key": key, "markets": [{"key": "alternate_totals_cards", "outcomes": [
+            {"name": "Over", "price": over, "point": 3.5}, {"name": "Under", "price": under, "point": 3.5}]}]}
     return {"id": "ev1", "sport_key": "soccer_italy_serie_a", "commence_time": kick, "home_team": "Inter Milan",
-            "away_team": "AC Milan", "bookmakers": [book("pinnacle", 1.95, 1.90, 2.0, 1.85),
-                                                    book("paddypower", 2.40, 1.70, 1.95, 1.80)]}
+            "away_team": "AC Milan", "bookmakers": [book("pinnacle", 1.95, 1.90), book("paddypower", 2.45, 1.60)]}
+
+
+def add_old_picks(con):
+    """A lost goals pick and an open corners pick from the retired strategies."""
+    for key, market, home in (("g", "totals", "Torino"), ("c", "corners", "Genoa")):
+        store.record_sending(con, dict(
+            fixture_key=key, event_id=key, league="I1", home_team=home, away_team="Lecce", commence_time=NOW - timedelta(days=3),
+            market=market, outcome="over", point=2.5, bookmaker="x", price=2.0, p_model=0.5, p_dc=0.5, p_sharp=0.5, ev=0.04,
+            stake_pct=0.01, reasoning=""))
+        store.mark(con, key, "sent")
+    con.execute("UPDATE sent_picks SET won = false, profit_units = -1 WHERE fixture_key = 'g'")
 
 
 @respx.mock
-def test_props_run_prices_sends_and_settles(props_settings):
+def test_cards_run_prices_sends_and_settles(props_settings):
+    con = connect(props_settings.db_file)
+    add_old_picks(con)
+    upsert_df(con, "espn_matches", pd.DataFrame([{
+        "event_id": "gl", "league": "I1", "kickoff": NOW - timedelta(days=3), "home_team": "Genoa", "away_team": "Lecce",
+        "home_corners": 6.0, "away_corners": 4.0}]))
+    con.close()
     respx.get(url__regex=r"https://site\.api\.espn\.com/.*").mock(return_value=httpx.Response(200, json={"events": []}))
     kick = (NOW + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     respx.get(url__regex=rf"{API}/sports/[a-z_]+/events$").mock(return_value=httpx.Response(200, json=[], headers=QUOTA))
@@ -152,29 +191,58 @@ def test_props_run_prices_sends_and_settles(props_settings):
         return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 7}}))
 
     r = run_daily(props_settings, now=NOW, refresh=False)
-    assert odds.call_count == 1 and odds.calls[0].request.url.params["regions"] == "eu,uk"
-    assert r.scanned == 1 and r.odds_events == 1
+    params = odds.calls[0].request.url.params
+    assert odds.call_count == 1 and (params["regions"], params["markets"]) == ("eu,uk", "alternate_totals_cards")
+    assert r.scanned == 1 and r.odds_events == 1 and r.settled == 1  # the old corners pick still settles
     (p,) = r.picks
-    assert (p.market, p.outcome, p.point, p.bookmaker, p.price) == ("corners", "over", 9.5, "paddypower", 2.40)
-    assert p.home_team == "Inter" and p.selection_label == "Over 9.5 corners"
+    assert (p.market, p.outcome, p.point, p.bookmaker, p.price) == ("cards", "over", 3.5, "paddypower", 2.45)
+    assert p.home_team == "Inter" and p.selection_label == "Over 3.5 cards" and p.ev >= 0.05
     assert "TEST · Value Pick" in r.messages[0] and "Pinnacle" in p.reasoning and tg.call_count == 1
+    assert "0 picks sent" in r.messages[0]  # old goals and corners picks are not in this record
     con = connect(props_settings.db_file)
-    quotes = con.execute("SELECT market, point, p_model, p_pinnacle FROM props_quotes ORDER BY market").fetchall()
-    assert [q[:2] for q in quotes] == [("cards", 3.5), ("corners", 9.5)]
-    # The same fixture is never bought twice.
+    assert con.execute("SELECT market, point, version FROM props_quotes").fetchall() == [("cards", 3.5, props.VERSION)]
     con.close()
+    # The same fixture is never bought twice.
     run_daily(props_settings, now=NOW + timedelta(hours=1), refresh=False, force=True)
     assert odds.call_count == 1
 
-    # Result in: the pick and both lines are graded from ESPN, and the scoreboard counts them.
+    # Result in: the pick and its line are graded, and a later ESPN correction is followed.
     con = connect(props_settings.db_file)
-    upsert_df(con, "espn_matches", pd.DataFrame([{
-        "event_id": "real", "league": "I1", "kickoff": NOW + timedelta(hours=10), "home_team": "Inter",
-        "away_team": "AC Milan", "home_corners": 7.0, "away_corners": 4.0, "home_cards": 1.0, "away_cards": 2.0}]))
+    result = {"event_id": "real", "league": "I1", "kickoff": NOW + timedelta(hours=10), "home_team": "Inter",
+              "away_team": "AC Milan", "home_cards": 1.0, "away_cards": 3.0, "staff_cards": 0.0}
+    upsert_df(con, "espn_matches", pd.DataFrame([result]))
     assert props_runner.settle(con) == 1
-    assert con.execute("SELECT won, profit_units FROM sent_picks").fetchone() == (True, pytest.approx(1.4))
+    grade = "SELECT won, profit_units FROM sent_picks WHERE market = 'cards'"
+    assert con.execute(grade).fetchone() == (True, pytest.approx(1.45))
+    upsert_df(con, "espn_matches", pd.DataFrame([{**result, "away_cards": 2.0}]))
+    assert props_runner.settle(con) == 0  # corrected, not newly settled
+    assert con.execute(grade).fetchone() == (False, pytest.approx(-1.0))
     sb = props_runner.scoreboard(con, 0.5)
-    assert (sb.lines, sb.matches) == (2, 1) and sb.loss_pinnacle is not None
-    assert "Too early" in props_runner.format_scoreboard(sb)
+    assert (sb.lines, sb.matches) == (1, 1) and sb.loss_pinnacle is not None
+    assert "1/100 matches" in props_runner.format_scoreboard(sb)
     assert store.settle(con, NOW + timedelta(days=2)) == 0  # the goals settlement leaves props alone
+
+    text = format_report(build_report(con, props_settings.tz, now=NOW + timedelta(days=1), markets=("cards",)))
+    assert "<b>All time:</b> 1 picks · 0/1 won" in text and "Archive" in text and "2 picks · 1/2 won" in text
     con.close()
+
+
+def quote(event, point, p_model, p_pinnacle, total, version=props.VERSION):
+    return {"event_id": event, "espn_league": "I1", "home_team": "A", "away_team": "B", "kickoff": NOW, "market": "cards",
+            "point": point, "p_model": p_model, "p_pinnacle": p_pinnacle, "fetched_at": NOW, "total": total, "version": version}
+
+
+def test_scoreboard_judges_matches_and_only_the_current_model(con):
+    rng = np.random.default_rng(0)
+    rows = [quote("old", 3.5, 0.01, 0.9, 9.0, version=None)]
+    for i in range(120):
+        p = rng.uniform(0.3, 0.7)
+        total = 5.0 if rng.uniform() < p else 2.0
+        rows += [quote(f"m{i}", line, p, 0.5, total) for line in (3.5, 4.5)]
+    upsert_df(con, "props_quotes", pd.DataFrame(rows))
+    sb = props_runner.scoreboard(con, 0.5)
+    assert (sb.lines, sb.matches) == (240, 120) and sb.loss_model < sb.loss_pinnacle
+    verdict = props_runner.Scoreboard
+    assert "edge looks real" in props_runner.format_scoreboard(verdict(300, 100, .6, .62, .61, 2.3))
+    assert "could still be luck" in props_runner.format_scoreboard(verdict(300, 100, .6, .62, .61, 1.1))
+    assert "no proven edge" in props_runner.format_scoreboard(verdict(300, 100, .63, .62, .625, -0.5))

@@ -2,7 +2,7 @@
 
 One request returns a league's whole month: corners, fouls, shots, shots on
 target, possession and the card events of every finished match. That feeds
-the corners and cards model (:mod:`src.models.props`) and settles its picks.
+the cards model (:mod:`src.models.props`) and settles its picks.
 ESPN publishes this feed without guarantees, so a failed month is reported
 and retried on the next run rather than stopping the agent.
 """
@@ -61,10 +61,17 @@ def parse_scoreboard(payload: dict, league: str) -> pd.DataFrame:
             for key, col in STAT_KEYS.items():
                 row[f"{side}_{col}"] = _num(stats.get(key))
             row[f"{side}_cards"] = 0.0
+        row["staff_cards"] = 0.0
         for d in comp.get("details", []):
             side = side_of.get(d.get("team", {}).get("id"))
-            if side and (d.get("yellowCard") or d.get("redCard")):
+            if not side or not (d.get("yellowCard") or d.get("redCard")):
+                continue
+            # Cards without a player were shown to the bench staff. Bookmakers
+            # settle on players only, so they are kept out of the count.
+            if d.get("athletesInvolved"):
                 row[f"{side}_cards"] += 1
+            else:
+                row["staff_cards"] += 1
         if row["home_corners"] is None or row["away_corners"] is None:
             continue  # stats not published for this match
         rows.append(row)
@@ -80,9 +87,13 @@ def months_between(start: date, end: date) -> list[str]:
 
 
 def missing_months(con: duckdb.DuckDBPyConnection, league: str, today: date) -> list[str]:
-    """Months never fetched for ``league`` plus the current and previous month (still filling)."""
+    """Months never fetched for ``league`` plus the current and previous month (still filling).
+
+    A month holding rows from before staff cards were told apart is fetched again.
+    """
     have = {r[0] for r in con.execute(
-        "SELECT DISTINCT strftime(kickoff, '%Y%m') FROM espn_matches WHERE league = ?", [league]).fetchall()}
+        "SELECT strftime(kickoff, '%Y%m') FROM espn_matches WHERE league = ? "
+        "GROUP BY 1 HAVING count(*) = count(staff_cards)", [league]).fetchall()}
     months = [m for m in months_between(HISTORY_START, today) if int(m[4:]) not in (6, 7)]
     recent = set(months[-2:])
     return [m for m in months if m not in have or m in recent]
@@ -112,6 +123,9 @@ def refresh(con: duckdb.DuckDBPyConnection, today: date, leagues: list[str] | No
                         continue
                     report.months += 1
                     report.rows += upsert_df(con, "espn_matches", frame)
+                    if not frame.empty:  # old-count rows ESPN no longer lists would mix two definitions
+                        con.execute("DELETE FROM espn_matches WHERE league = ? AND staff_cards IS NULL "
+                                    "AND strftime(kickoff, '%Y%m') = ?", [lg, month])
                     await asyncio.sleep(0.2)
         finally:
             if own:
@@ -121,5 +135,6 @@ def refresh(con: duckdb.DuckDBPyConnection, today: date, leagues: list[str] | No
     return report
 
 
-def load(con: duckdb.DuckDBPyConnection, league: str) -> pd.DataFrame:
-    return con.execute("SELECT * FROM espn_matches WHERE league = ? ORDER BY kickoff", [league]).df()
+def load(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Every stored match whose cards were counted on players only."""
+    return con.execute("SELECT * FROM espn_matches WHERE staff_cards IS NOT NULL ORDER BY kickoff, event_id").df()

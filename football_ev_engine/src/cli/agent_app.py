@@ -191,7 +191,7 @@ def report(
         store.settle(con)
         title = "Weekly report" if days == 7 else f"Report ({days} days)"
         text = format_report(build_report(con, s.tz, days=days, bankroll=s.bankroll,
-                                          bankroll_start=s.bankroll_start), title)
+                                          bankroll_start=s.bankroll_start, markets=s.record_markets), title)
         console.print(_plain(text))
         if csv:
             console.print(f"Wrote {export_csv(con, csv)} picks to {csv}")
@@ -211,7 +211,7 @@ def history(limit: Annotated[int, typer.Option(help="Rows to show")] = 30) -> No
         rows = con.execute(
             "SELECT sent_at, home_team, away_team, market, outcome, point, bookmaker, price, ev, status, "
             "won, profit_units, clv FROM sent_picks ORDER BY sent_at DESC LIMIT ?", [limit]).df()
-        record = store.track_record(con)
+        record = store.track_record(con, s.record_markets)
     table = Table("Sent (local)", "Match", "Pick", "Book", "Odds", "EV", "Status", "Result", "P/L u", "CLV",
                   title="Dispatched picks")
     for r in rows.itertuples():

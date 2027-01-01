@@ -197,18 +197,27 @@ def unsettled_sports(con: duckdb.DuckDBPyConnection, now: datetime) -> list[str]
 
 
 def current_bankroll(con: duckdb.DuckDBPyConnection, initial: float, start: date | None,
-                     tz: ZoneInfo | None = None) -> float:
-    """``initial`` compounded by the Kelly stakes of picks settled since ``start`` (local kick-off date)."""
+                     tz: ZoneInfo | None = None, markets: tuple[str, ...] | None = None) -> float:
+    """``initial`` compounded by the Kelly stakes of picks settled since ``start`` (local kick-off date).
+
+    ``markets`` limits it to those markets.
+    """
     if start is None:
         return initial
     begin, _ = local_day_bounds(start, tz or ZoneInfo("UTC"))
     rows = con.execute(
         "SELECT stake_pct, profit_units FROM sent_picks WHERE status = 'sent' AND won IS NOT NULL "
-        "AND commence_time >= ? ORDER BY commence_time", [begin]).fetchall()
+        "AND commence_time >= ? AND (? IS NULL OR list_contains(?, market)) ORDER BY commence_time",
+        [begin, *_market_filter(markets)]).fetchall()
     bankroll = initial
     for stake_pct, profit in rows:
         bankroll *= 1 + stake_pct * profit
     return bankroll
+
+
+def _market_filter(markets: tuple[str, ...] | None) -> list:
+    """Parameters for ``(? IS NULL OR list_contains(?, market))``."""
+    return [1, list(markets)] if markets else [None, [""]]
 
 
 @dataclass
@@ -224,10 +233,10 @@ class TrackRecord:
         return 100 * self.units / self.settled if self.settled else 0.0
 
 
-def track_record(con: duckdb.DuckDBPyConnection) -> TrackRecord:
+def track_record(con: duckdb.DuckDBPyConnection, markets: tuple[str, ...] | None = None) -> TrackRecord:
     row = con.execute(
         "SELECT count(*), count(won), count(*) FILTER (WHERE won), coalesce(sum(profit_units), 0), avg(clv) "
-        "FROM sent_picks WHERE status = 'sent'"
+        "FROM sent_picks WHERE status = 'sent' AND (? IS NULL OR list_contains(?, market))", _market_filter(markets)
     ).fetchone()
     return TrackRecord(int(row[0]), int(row[1]), int(row[2]), float(row[3]),
                        None if row[4] is None else float(row[4]))
