@@ -1,13 +1,16 @@
-"""Total cards picks (``STRATEGY=props``): one market, few picks.
+"""Total cards picks (``STRATEGY=props``): one market, one league.
 
 Each run:
 
 1. Refreshes ESPN match statistics (free) and grades earlier picks and
    priced lines from them.
-2. Fits the cards model (:mod:`src.models.props`) on all leagues.
-3. Lists upcoming fixtures from The Odds API's free ``/events`` and ranks
+2. Reads the appointed Serie A referees (:mod:`src.data.referees`) and fits
+   the cards model (:mod:`src.models.props`) on all leagues.
+3. Lists upcoming fixtures of ``PROPS_LEAGUES`` (Serie A) from The Odds API's free ``/events`` and ranks
    them, at no cost, by how far the model's expected cards are from the
-   league average: that is where the model beats the average most.
+   league average: that is where the model beats the average most. A Serie A
+   match without a known referee waits for the next run, as the referee is
+   the model's strongest single input there.
 4. Buys cards odds (``eu,uk``: Pinnacle plus UK books, 2 credits a match)
    for as many of the top fixtures as the month's credits allow, up to
    ``PROPS_MATCHES_PER_DAY``.
@@ -36,7 +39,7 @@ import pandas as pd
 from src.agent import store
 from src.agent.selector import Pick
 from src.config import LEAGUES
-from src.data import ingest_espn
+from src.data import ingest_espn, referees
 from src.data.alias_matcher import AliasMatcher, load_seed
 from src.data.database import upsert_df
 from src.data.ingest_odds_api import OddsApiClient, last_known_remaining
@@ -68,6 +71,7 @@ class Fixture:
     kickoff: datetime
     home: str  # ESPN names
     away: str
+    referee: str | None = None
     priority: float = -1.0  # below 0: the model cannot price it
 
 
@@ -172,11 +176,15 @@ def _lines(event: dict, soft_books: set[str]) -> dict[float, dict]:
     return out
 
 
-def _reason(mean: float, base: float, line: float, outcome: str, p_model: float, p_pin: float,
+def _reason(f: Fixture, strictness: float, mean: float, base: float, line: float, outcome: str, p_model: float, p_pin: float,
             p: float, price: float, ev: float) -> str:
     side = "above" if mean > base else "below"
     pm, pp = (p_model, p_pin) if outcome == "over" else (1 - p_model, 1 - p_pin)
-    return (f"From both sides' cards and fouls and how evenly they are matched, the model expects {mean:.1f} cards, "
+    referee = ""
+    if f.referee:
+        kind = "strict" if strictness > 1.03 else "lenient" if strictness < 0.97 else "average"
+        referee = f"Referee {f.referee} is {kind} ({strictness - 1:+.0%} cards). "
+    return (f"{referee}From both sides' cards and fouls and how evenly they are matched, the model expects {mean:.1f} cards, "
             f"{side} the league's {base:.1f}, and rates {outcome.capitalize()} {line:g} at {pm:.0%} against {pp:.0%} "
             f"from Pinnacle. Blended at {p:.0%}, the price of {price:.2f} is a {ev:+.1%} edge.")
 
@@ -190,9 +198,14 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
     except Exception as exc:  # noqa: BLE001 - stored statistics are still usable
         report.errors.append(f"ESPN refresh failed: {exc}")
     report.settled += settle(con)
+    if "I1" in s.props_leagues:
+        try:
+            referees.refresh(con, now)
+        except Exception as exc:  # noqa: BLE001 - appointments already stored are still usable
+            report.errors.append(f"referee appointments: {exc}")
 
     try:
-        model = props.fit(ingest_espn.load(con), pd.Timestamp(now))
+        model = props.fit(referees.attach(con, ingest_espn.load(con)), pd.Timestamp(now))
     except ValueError as exc:
         report.errors.append(f"cards model: {exc}")
         return []
@@ -207,7 +220,7 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
         async with OddsApiClient(s, con, client=odds_client) as api:
             fixtures = []
             for lg in LEAGUES.values():
-                if lg.fd_code not in ingest_espn.ESPN_SLUGS:
+                if lg.fd_code not in ingest_espn.ESPN_SLUGS or lg.fd_code not in s.props_leagues:
                     continue
                 try:
                     events = await api.events(lg.odds_api_key)
@@ -217,8 +230,11 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
                 fixtures += _map_events(con, lg, events, start, end, report)
             report.scanned = len(fixtures)
             for f in fixtures:
-                if model.can_price(f.league, f.home, f.away):
-                    f.priority = abs(math.log(model.mean(f.league, f.home, f.away) / model.league_mean(f.league)))
+                f.referee = referees.appointed(con, f.league, f.home, f.away, f.kickoff)
+                if f.league == "I1" and f.referee is None:
+                    report.errors.append(f"props {f.home} v {f.away}: referee not known yet, skipped")
+                elif model.can_price(f.league, f.home, f.away):
+                    f.priority = abs(math.log(model.mean(f.league, f.home, f.away, f.referee) / model.league_mean(f.league)))
             todo = [f for f in sorted(fixtures, key=lambda f: -f.priority)
                     if f.priority >= 0 and f.event_id not in seen
                     and store.fixture_key(f.league, f.home, f.away, f.kickoff) not in blocked]
@@ -263,13 +279,13 @@ def _map_events(con, lg, events: list[dict], start: datetime, end: datetime, rep
 
 def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: datetime) -> list[Pick]:
     quotes, picks = [], []
-    mean, base = model.mean(f.league, f.home, f.away), model.league_mean(f.league)
+    mean, base = model.mean(f.league, f.home, f.away, f.referee), model.league_mean(f.league)
     for line, slot in _lines(event, set(s.props_soft_bookmakers)).items():
         pin = slot["pin"]
         if not {"over", "under"} <= set(pin):
             continue
         p_pin = float(devig([pin["over"], pin["under"]], s.devig_method)[0])
-        p_model = model.p_over(f.league, f.home, f.away, line)
+        p_model = model.p_over(f.league, f.home, f.away, line, f.referee)
         quotes.append({"event_id": f.event_id, "espn_league": f.league, "home_team": f.home, "away_team": f.away,
                        "kickoff": f.kickoff, "market": MARKET, "point": line, "p_model": p_model, "p_pinnacle": p_pin,
                        "best_over": slot["soft"].get("over", (None,))[0],
@@ -290,7 +306,7 @@ def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: dateti
                 p_model=p, p_dc=p_model if outcome == "over" else 1 - p_model,
                 p_sharp=p_pin if outcome == "over" else 1 - p_pin, ev=ev,
                 stake_pct=stake_fraction(p, price, s.kelly_fraction, s.max_stake_pct),
-                reasoning=_reason(mean, base, line, outcome, p_model, p_pin, p, price, ev)))
+                reasoning=_reason(f, model.referees.get(f.referee, 1.0), mean, base, line, outcome, p_model, p_pin, p, price, ev)))
     if quotes:
         upsert_df(con, "props_quotes", pd.DataFrame(quotes))
     return picks

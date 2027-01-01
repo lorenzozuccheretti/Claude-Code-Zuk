@@ -25,6 +25,10 @@ ESPN_SLUGS = {"I1": "ita.1", "E0": "eng.1", "SP1": "esp.1", "D1": "ger.1", "F1":
 STAT_KEYS = {"foulsCommitted": "fouls", "wonCorners": "corners", "possessionPct": "poss",
              "totalShots": "shots", "shotsOnTarget": "sot"}
 HISTORY_START = date(2023, 8, 1)
+# Pinnacle's and bet365's settlement: yellow 1, red 2, a second yellow ignored,
+# so at most 3 per player.
+CARD_VALUE = {"yellow": 1.0, "red": 2.0}
+COUNT_RULE = 2  # stored with each row; raise it when the count changes
 
 
 @dataclass
@@ -62,16 +66,19 @@ def parse_scoreboard(payload: dict, league: str) -> pd.DataFrame:
                 row[f"{side}_{col}"] = _num(stats.get(key))
             row[f"{side}_cards"] = 0.0
         row["staff_cards"] = 0.0
+        row["count_rule"] = COUNT_RULE
+        shown: dict[tuple[str, str], set[str]] = {}
         for d in comp.get("details", []):
             side = side_of.get(d.get("team", {}).get("id"))
             if not side or not (d.get("yellowCard") or d.get("redCard")):
                 continue
-            # Cards without a player were shown to the bench staff. Bookmakers
-            # settle on players only, so they are kept out of the count.
             if d.get("athletesInvolved"):
-                row[f"{side}_cards"] += 1
-            else:
+                player = str(d["athletesInvolved"][0].get("id"))
+                shown.setdefault((side, player), set()).add("red" if d.get("redCard") else "yellow")
+            else:  # shown to the bench staff: not in the bookmakers' count
                 row["staff_cards"] += 1
+        for (side, _), colours in shown.items():
+            row[f"{side}_cards"] += sum(CARD_VALUE[c] for c in colours)
         if row["home_corners"] is None or row["away_corners"] is None:
             continue  # stats not published for this match
         rows.append(row)
@@ -89,11 +96,11 @@ def months_between(start: date, end: date) -> list[str]:
 def missing_months(con: duckdb.DuckDBPyConnection, league: str, today: date) -> list[str]:
     """Months never fetched for ``league`` plus the current and previous month (still filling).
 
-    A month holding rows from before staff cards were told apart is fetched again.
+    A month holding rows counted under an older rule is fetched again.
     """
     have = {r[0] for r in con.execute(
         "SELECT strftime(kickoff, '%Y%m') FROM espn_matches WHERE league = ? "
-        "GROUP BY 1 HAVING count(*) = count(staff_cards)", [league]).fetchall()}
+        "GROUP BY 1 HAVING min(coalesce(count_rule, 0)) = ?", [league, COUNT_RULE]).fetchall()}
     months = [m for m in months_between(HISTORY_START, today) if int(m[4:]) not in (6, 7)]
     recent = set(months[-2:])
     return [m for m in months if m not in have or m in recent]
@@ -124,8 +131,8 @@ def refresh(con: duckdb.DuckDBPyConnection, today: date, leagues: list[str] | No
                     report.months += 1
                     report.rows += upsert_df(con, "espn_matches", frame)
                     if not frame.empty:  # old-count rows ESPN no longer lists would mix two definitions
-                        con.execute("DELETE FROM espn_matches WHERE league = ? AND staff_cards IS NULL "
-                                    "AND strftime(kickoff, '%Y%m') = ?", [lg, month])
+                        con.execute("DELETE FROM espn_matches WHERE league = ? AND count_rule IS DISTINCT FROM ? "
+                                    "AND strftime(kickoff, '%Y%m') = ?", [lg, COUNT_RULE, month])
                     await asyncio.sleep(0.2)
         finally:
             if own:
@@ -136,5 +143,5 @@ def refresh(con: duckdb.DuckDBPyConnection, today: date, leagues: list[str] | No
 
 
 def load(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Every stored match whose cards were counted on players only."""
-    return con.execute("SELECT * FROM espn_matches WHERE staff_cards IS NOT NULL ORDER BY kickoff, event_id").df()
+    """Every stored match counted under the current rule."""
+    return con.execute("SELECT * FROM espn_matches WHERE count_rule = ? ORDER BY kickoff, event_id", [COUNT_RULE]).df()
