@@ -17,8 +17,9 @@ Each run:
 5. Blends the model with Pinnacle's de-vigged line (``PROPS_MODEL_WEIGHT``)
    and keeps outcomes whose best soft price clears ``PROPS_MIN_EV``.
 
-Every priced line is stored in ``props_quotes`` with our probability next to
-Pinnacle's, so once results are in, :func:`scoreboard` says which of the two
+Each run prices every open fixture again, as prices move; one already
+picked is left alone. Every priced line is stored in ``props_quotes`` with our probability next to
+Pinnacle's, the latest price replacing earlier ones, so once results are in, :func:`scoreboard` says which of the two
 predicts better: the evidence on which this strategy stands or falls.
 
 Corners were priced too until January 2027; their open picks still settle.
@@ -89,8 +90,8 @@ def matches_affordable(con: duckdb.DuckDBPyConnection, today, wanted: int, floor
     if remaining is None:
         return wanted
     days_left = _months_days_left(today)
-    spent = CREDITS_PER_MATCH * con.execute(
-        "SELECT count(DISTINCT event_id) FROM props_quotes WHERE CAST(fetched_at AS DATE) BETWEEN ? AND ?",
+    spent = con.execute(
+        "SELECT coalesce(sum(last_cost), 0) FROM api_usage WHERE CAST(requested_at AS DATE) BETWEEN ? AND ?",
         [today - timedelta(days=6), today]).fetchone()[0]
     week = (remaining - floor) * min(7, days_left) / days_left
     budget = min(week - spent, remaining - floor) if days_left > 7 else remaining - floor
@@ -221,7 +222,6 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
     report.trained = sorted(model.league_rate)
 
     start, end = now + timedelta(minutes=s.min_lead_minutes), now + timedelta(hours=s.pick_horizon_hours)
-    seen = {r[0] for r in con.execute("SELECT DISTINCT event_id FROM props_quotes").fetchall()}
     blocked = store.blocked_fixtures(con)
     picks: list[Pick] = []
 
@@ -245,7 +245,7 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
                 elif model.can_price(f.league, f.home, f.away):
                     f.priority = abs(math.log(model.mean(f.league, f.home, f.away, f.referee) / model.league_mean(f.league)))
             todo = [f for f in sorted(fixtures, key=lambda f: -f.priority)
-                    if f.priority >= 0 and f.event_id not in seen
+                    if f.priority >= 0
                     and store.fixture_key(f.league, f.home, f.away, f.kickoff) not in blocked]
             n = matches_affordable(con, today, s.props_matches_per_day, s.odds_api_min_remaining)
             for f in todo[:n]:
