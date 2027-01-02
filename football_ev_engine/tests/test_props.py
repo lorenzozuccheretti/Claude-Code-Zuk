@@ -139,8 +139,7 @@ def test_budget_covers_a_full_round_but_paces_the_week(con, monkeypatch):
     monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: 488)
     day = date(2027, 1, 2)  # 30 days left: a week's share is 109 credits, 54 matches
     assert props_runner.matches_affordable(con, day, 10, 20) == 10
-    upsert_df(con, "props_quotes", pd.DataFrame([
-        {**quote(f"e{i}", 3.5, 0.5, 0.5, None), "fetched_at": datetime(2027, 1, 1)} for i in range(50)]))
+    con.execute("INSERT INTO api_usage VALUES (?, 'x', 200, 12, 488, 100)", [datetime(2027, 1, 1)])
     assert props_runner.matches_affordable(con, day, 10, 20) == 4  # the week's share is nearly spent
     assert props_runner.matches_affordable(con, date(2027, 1, 9), 10, 20) == 10  # a new week
     monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: 25)
@@ -223,9 +222,19 @@ def test_cards_run_prices_sends_and_settles(props_settings, monkeypatch):
     posts.mock(return_value=httpx.Response(200, json=[{
         "id": 1, "date": "2026-12-17T11:00:00", "title": {"rendered": "Designazioni Serie A &#8211; 16ª giornata"},
         "content": {"rendered": REFEREE_POST}}]))
+    # An open fixture is priced again by every run, as prices move: no value at first, then a pick.
+    dull = odds_event(kick)
+    dull["bookmakers"][1]["markets"][0]["outcomes"][0]["price"] = 1.80
+    odds.mock(return_value=httpx.Response(200, json=dull, headers=QUOTA))
+    assert run_daily(props_settings, now=NOW - timedelta(minutes=30), refresh=False).picks == []
+    odds.mock(return_value=httpx.Response(200, json=odds_event(kick), headers=QUOTA))
+    con = connect(props_settings.db_file)
+    con.execute("DELETE FROM agent_events")
+    con.close()
+
     r = run_daily(props_settings, now=NOW, refresh=False)
-    params = odds.calls[0].request.url.params
-    assert odds.call_count == 1 and (params["regions"], params["markets"]) == ("eu,uk", "alternate_totals_cards")
+    params = odds.calls.last.request.url.params
+    assert odds.call_count == 2 and (params["regions"], params["markets"]) == ("eu,uk", "alternate_totals_cards")
     assert r.scanned == 1 and r.odds_events == 1
     (p,) = r.picks
     assert (p.market, p.outcome, p.point, p.bookmaker, p.price) == ("cards", "over", 3.5, "paddypower", 2.45)
@@ -235,9 +244,9 @@ def test_cards_run_prices_sends_and_settles(props_settings, monkeypatch):
     con = connect(props_settings.db_file)
     assert con.execute("SELECT market, point, version FROM props_quotes").fetchall() == [("cards", 3.5, props.VERSION)]
     con.close()
-    # The same fixture is never bought twice.
+    # A fixture already picked is not bought again.
     run_daily(props_settings, now=NOW + timedelta(hours=1), refresh=False, force=True)
-    assert odds.call_count == 1
+    assert odds.call_count == 2
 
     # Result in: the pick and its line are graded, and a later ESPN correction is followed.
     con = connect(props_settings.db_file)
