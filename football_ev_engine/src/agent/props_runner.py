@@ -84,7 +84,7 @@ def matches_affordable(con: duckdb.DuckDBPyConnection, today, wanted: int, floor
     """How many fixtures' odds the month's remaining credits allow today.
 
     Matches cluster at weekends, so the pace is weekly: seven days' share of
-    what is left, less what the last six days already spent.
+    what is left, less what the last six days of this month already spent.
     """
     remaining = last_known_remaining(con)
     if remaining is None:
@@ -92,7 +92,7 @@ def matches_affordable(con: duckdb.DuckDBPyConnection, today, wanted: int, floor
     days_left = _months_days_left(today)
     spent = con.execute(
         "SELECT coalesce(sum(last_cost), 0) FROM api_usage WHERE CAST(requested_at AS DATE) BETWEEN ? AND ?",
-        [today - timedelta(days=6), today]).fetchone()[0]
+        [max(today - timedelta(days=6), today.replace(day=1)), today]).fetchone()[0]  # credits reset on the 1st
     week = (remaining - floor) * min(7, days_left) / days_left
     budget = min(week - spent, remaining - floor) if days_left > 7 else remaining - floor
     return max(0, min(wanted, int(budget // CREDITS_PER_MATCH)))
@@ -255,7 +255,7 @@ def candidates(con: duckdb.DuckDBPyConnection, s, now: datetime, report, odds_cl
                     report.errors.append(f"props odds {f.home} v {f.away}: {exc}")
                     continue
                 report.odds_events += 1
-                picks.extend(_price(con, s, f, event, model, now))
+                picks.extend(_price(con, s, f, event, model, now, report))
             report.credits_remaining = api.quota.remaining
 
     asyncio.run(run())
@@ -286,8 +286,8 @@ def _map_events(con, lg, events: list[dict], start: datetime, end: datetime, rep
     return out
 
 
-def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: datetime) -> list[Pick]:
-    quotes, picks = [], []
+def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: datetime, report) -> list[Pick]:
+    quotes, picks, best = [], [], None
     mean, base = model.mean(f.league, f.home, f.away, f.referee), model.league_mean(f.league)
     for line, slot in _lines(event, set(s.props_soft_bookmakers)).items():
         pin = slot["pin"]
@@ -306,6 +306,9 @@ def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: dateti
                 continue
             price, book = slot["soft"][outcome]
             ev = p * price - 1
+            if s.props_min_odds <= price <= s.props_max_odds and (best is None or ev > best[0]):
+                best = (ev, f"{outcome} {line:g} @ {price:.2f} ({book}), model {p_model if outcome == 'over' else 1 - p_model:.0%}, "
+                            f"Pinnacle {p_pin if outcome == 'over' else 1 - p_pin:.0%}, EV {ev:+.1%}")
             if ev < s.props_min_ev or not s.props_min_odds <= price <= s.props_max_odds:
                 continue
             picks.append(Pick(
@@ -316,6 +319,8 @@ def _price(con, s, f: Fixture, event: dict, model: props.CardsModel, now: dateti
                 p_sharp=p_pin if outcome == "over" else 1 - p_pin, ev=ev,
                 stake_pct=stake_fraction(p, price, s.kelly_fraction, s.max_stake_pct),
                 reasoning=_reason(f, model.referees.get(f.referee, 1.0), mean, base, line, outcome, p_model, p_pin, p, price, ev)))
+    report.notes.append(f"{f.home} v {f.away}: {mean:.1f} cards expected, {len(quotes)} lines; "
+                        + (f"best {best[1]}" if best else "no usable price"))
     if quotes:
         upsert_df(con, "props_quotes", pd.DataFrame(quotes))
     return picks
