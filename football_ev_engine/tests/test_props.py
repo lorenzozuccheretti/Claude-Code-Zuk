@@ -135,13 +135,18 @@ def test_lines_keep_pinnacle_and_listed_soft_books_on_half_lines():
     assert lines[3.5] == {"pin": {"over": 2.0, "under": 1.85}, "soft": {"over": (2.1, "paddypower")}}
 
 
-def test_budget_paces_fixtures_through_the_month(con):
-    con.execute("INSERT INTO api_usage VALUES (?, 'x', 200, 0, 100, 4)", [datetime.now()])
-    today = datetime.now().date()
-    import calendar
-    left = calendar.monthrange(today.year, today.month)[1] - today.day + 1
-    assert props_runner.matches_affordable(con, today, 3, 20) == min(3, int((100 - 20) / left // props_runner.CREDITS_PER_MATCH))
-    assert props_runner.matches_affordable(con, today, 0, 20) == 0
+def test_budget_covers_a_full_round_but_paces_the_week(con, monkeypatch):
+    monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: 488)
+    day = date(2027, 1, 2)  # 30 days left: a week's share is 109 credits, 54 matches
+    assert props_runner.matches_affordable(con, day, 10, 20) == 10
+    upsert_df(con, "props_quotes", pd.DataFrame([
+        {**quote(f"e{i}", 3.5, 0.5, 0.5, None), "fetched_at": datetime(2027, 1, 1)} for i in range(50)]))
+    assert props_runner.matches_affordable(con, day, 10, 20) == 4  # the week's share is nearly spent
+    assert props_runner.matches_affordable(con, date(2027, 1, 9), 10, 20) == 10  # a new week
+    monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: 25)
+    assert props_runner.matches_affordable(con, date(2027, 1, 30), 10, 20) == 2  # never below the floor
+    monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: None)
+    assert props_runner.matches_affordable(con, day, 3, 20) == 3
 
 
 def test_multiple_needs_two_positive_legs_on_different_matches():

@@ -80,12 +80,21 @@ def _months_days_left(today) -> int:
 
 
 def matches_affordable(con: duckdb.DuckDBPyConnection, today, wanted: int, floor: int) -> int:
-    """How many fixtures' odds today's share of the month's credits pays for."""
+    """How many fixtures' odds the month's remaining credits allow today.
+
+    Matches cluster at weekends, so the pace is weekly: seven days' share of
+    what is left, less what the last six days already spent.
+    """
     remaining = last_known_remaining(con)
     if remaining is None:
         return wanted
-    per_day = (remaining - floor) / _months_days_left(today)
-    return max(0, min(wanted, int(per_day // CREDITS_PER_MATCH)))
+    days_left = _months_days_left(today)
+    spent = CREDITS_PER_MATCH * con.execute(
+        "SELECT count(DISTINCT event_id) FROM props_quotes WHERE CAST(fetched_at AS DATE) BETWEEN ? AND ?",
+        [today - timedelta(days=6), today]).fetchone()[0]
+    week = (remaining - floor) * min(7, days_left) / days_left
+    budget = min(week - spent, remaining - floor) if days_left > 7 else remaining - floor
+    return max(0, min(wanted, int(budget // CREDITS_PER_MATCH)))
 
 
 def settle(con: duckdb.DuckDBPyConnection) -> int:
