@@ -56,6 +56,8 @@ def _print_report(r: RunReport) -> None:
         for p in r.sandbox:
             console.print(f"{escape(p.league_name)}: {escape(p.home_team)} v {escape(p.away_team)} · "
                           f"{escape(p.selection_label)} @ {p.price:.2f} ({p.bookmaker}) · EV {p.ev:+.1%}")
+    for n in r.notes:
+        console.print(f"[dim]·[/] {escape(n)}")
     if r.errors:
         console.rule("[yellow]warnings")
         for e in r.errors:

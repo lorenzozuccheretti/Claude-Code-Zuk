@@ -140,6 +140,7 @@ def test_budget_covers_a_full_round_but_paces_the_week(con, monkeypatch):
     day = date(2027, 1, 2)  # 30 days left: a week's share is 109 credits, 54 matches
     assert props_runner.matches_affordable(con, day, 10, 20) == 10
     con.execute("INSERT INTO api_usage VALUES (?, 'x', 200, 12, 488, 100)", [datetime(2027, 1, 1)])
+    con.execute("INSERT INTO api_usage VALUES (?, 'x', 200, 12, 20, 300)", [datetime(2026, 12, 30)])  # before the reset
     assert props_runner.matches_affordable(con, day, 10, 20) == 4  # the week's share is nearly spent
     assert props_runner.matches_affordable(con, date(2027, 1, 9), 10, 20) == 10  # a new week
     monkeypatch.setattr(props_runner, "last_known_remaining", lambda _: 25)
@@ -236,6 +237,7 @@ def test_cards_run_prices_sends_and_settles(props_settings, monkeypatch):
     params = odds.calls.last.request.url.params
     assert odds.call_count == 2 and (params["regions"], params["markets"]) == ("eu,uk", "alternate_totals_cards")
     assert r.scanned == 1 and r.odds_events == 1
+    assert len(r.notes) == 1 and "best over 3.5 @ 2.45 (paddypower)" in r.notes[0]
     (p,) = r.picks
     assert (p.market, p.outcome, p.point, p.bookmaker, p.price) == ("cards", "over", 3.5, "paddypower", 2.45)
     assert p.home_team == "Inter" and p.selection_label == "Over 3.5 cards" and p.ev >= 0.05

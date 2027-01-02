@@ -66,6 +66,7 @@ class RunReport:
     calibrated: bool = False  # totals calibration refitted on this run
     budget_skipped: int = 0  # optional /scores calls left out to stay within the monthly credits
     errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # one line per priced fixture, for the log
 
 
 def _refresh_history(con: duckdb.DuckDBPyConnection, s: AgentSettings, report: RunReport, fd_client) -> None:
